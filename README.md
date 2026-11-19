@@ -76,6 +76,11 @@ reloads shortly after each save.
 
 The preview needs PyCharm's built-in browser (JCEF). Without it, the rest of the plugin works the same.
 
+### Give the AI another name
+
+Settings → Tools → **Coin-coin** → *AI name* (for example "Woody"). The name shows in threads, notifications and the
+Submit button, on old threads too, and the AI is told it goes by that name. Claude Code still does the work.
+
 ### Threads follow the commit (Gerrit Change-Id)
 A rebase or amend changes the commit hash, but not the `Change-Id: I…` line, and Gerrit uses that line to find the change.
 So each thread keeps the Change-Id of the commit that wrote its lines (`git blame`; lines not committed yet → HEAD's change).

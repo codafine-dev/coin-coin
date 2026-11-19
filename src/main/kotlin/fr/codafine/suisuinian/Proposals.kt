@@ -157,5 +157,5 @@ object Proposals {
         }
     }
 
-    private fun lastAi(t: ReviewThread) = t.messages.lastOrNull { it.authorKind == AuthorKind.AI }?.displayName ?: "Claude"
+    private fun lastAi(t: ReviewThread) = t.messages.lastOrNull { it.authorKind == AuthorKind.AI }?.displayName ?: aiName()
 }

@@ -75,7 +75,7 @@ object ThreadHtml {
                 val subj = ctx.subjectOf(t.changeId)
                 append("<br><span style='color:$muted'>change: ${ReplyRenderer.esc(subj?.take(60) ?: t.changeId!!.take(9) + "… (not in this branch)")}</span>")
             }
-            if (t.busy) append("<br><span style='color:$muted'>⋯ Claude is working on it</span>")
+            if (t.busy) append("<br><span style='color:$muted'>⋯ ${aiName()} is working on it</span>")
             t.lastError?.let { append("<br><span style='color:#e5484d'>⚠ ${ReplyRenderer.esc(it.take(200))}</span>") }
             append("</div>")
 
@@ -121,11 +121,11 @@ object ThreadHtml {
             }
 
             if (t.status == Status.EXPLAINED)
-                append("<div style='margin-top:8px;color:$muted'><b>Approve</b> → Claude writes the code + <code># [DONE] …</code><br>" +
+                append("<div style='margin-top:8px;color:$muted'><b>Approve</b> → ${aiName()} writes the code + <code># [DONE] …</code><br>" +
                     "<b>Acknowledge</b> → <code># [ACK] 决定：${ReplyRenderer.esc(Proposals.decisionOf(t))}</code></div>")
-            if (t.busy && t.autoApply) append("<div style='margin-top:8px;color:$muted'>You agreed: the change is applied as soon as Claude sends it.</div>")
+            if (t.busy && t.autoApply) append("<div style='margin-top:8px;color:$muted'>You agreed: the change is applied as soon as ${aiName()} sends it.</div>")
             if (t.status == Status.PROPOSED)
-                append("<div style='margin-top:8px;color:$muted'>On Approve, Claude writes: <code># [DONE] 决定：" +
+                append("<div style='margin-top:8px;color:$muted'>On Approve, ${aiName()} writes: <code># [DONE] 决定：" +
                     "${ReplyRenderer.esc(Proposals.decisionOf(t))}</code></div>")
 
             if (withActions) {
@@ -134,7 +134,7 @@ object ThreadHtml {
                 val items = mutableListOf<String>()
                 val queuedLabel = t.queued?.label ?: if (t.autoApply && t.status == Status.WAITING && !t.busy)
                     "Approve" + (t.messages.lastOrNull()?.text?.substringAfter("— ", "")?.removeSuffix("!")?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "") +
-                        " → Claude writes the code + # [DONE]" else null
+                        " → ${aiName()} writes the code + # [DONE]" else null
                 if (queuedLabel != null) {
                     items += "<span style='color:$statusHex'><b>⏳ $queuedLabel</b> — on Submit</span>"
                     items += a("unqueue", "undo")

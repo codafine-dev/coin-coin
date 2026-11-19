@@ -119,6 +119,7 @@ class SubmitAction : AnAction() {
     override fun update(e: AnActionEvent) {
         val p = e.project
         e.presentation.isEnabled = p != null && ReviewStore.get(p).threads.any { (it.status == Status.WAITING && !it.busy) || it.queued != null }
+        e.presentation.text = "Submit Comments to ${aiName()}"
     }
 
     override fun actionPerformed(e: AnActionEvent) { submit(e.project ?: return) }
@@ -136,8 +137,8 @@ class SubmitAction : AnAction() {
             if (todo.isEmpty()) { notify(project, if (done > 0) "Done: $done choice(s) applied." else "Nothing is waiting for the AI."); return }
             store.updateAll { list -> list.filter { t -> todo.any { it.id == t.id } }.forEach { it.busy = true; it.lastError = null } }
 
-            if (done > 0) notify(project, "$done choice(s) applied. Claude is now reading ${todo.size} comment(s)…")
-            object : Task.Backgroundable(project, "Claude is reading ${todo.size} comment(s)…", true) {
+            if (done > 0) notify(project, "$done choice(s) applied. ${aiName()} is now reading ${todo.size} comment(s)…")
+            object : Task.Backgroundable(project, "${aiName()} is reading ${todo.size} comment(s)…", true) {
                 override fun run(indicator: ProgressIndicator) {
                     val prompt = ClaudeRunner.promptForThreads(todo, store.threads.filter { it.status == Status.REFERENCE })
                     val result = try {
@@ -153,7 +154,7 @@ class SubmitAction : AnAction() {
                         for (t in list.filter { th -> todo.any { it.id == th.id } }) {
                             t.busy = false
                             val r = result.replies[t.id]
-                            if (r == null) { t.lastError = "Claude didn't answer this one. Submit again."; continue }
+                            if (r == null) { t.lastError = "${aiName()} didn't answer this one. Submit again."; continue }
                             t.messages += Message("Claude", r.html, kind = AuthorKind.AI, type = if (r.propose) MsgType.PROPOSAL else MsgType.REPLY)
                             t.needsChoice = r.needsChoice; t.disagrees = r.disagrees
                             t.decision = r.decision
@@ -174,14 +175,14 @@ class SubmitAction : AnAction() {
                     }
                     val missed = todo.count { it.id !in result.replies }
                     val proposed = result.replies.values.count { it.propose }
-                    notify(project, "Claude answered ${todo.size - missed} comment(s)" +
+                    notify(project, "${aiName()} answered ${todo.size - missed} comment(s)" +
                         (if (proposed > 0) ", $proposed with a change to approve" else "") +
                         (if (missed > 0) ". Missed $missed, Submit again." else "."))
                 }
 
                 override fun onThrowable(error: Throwable) {
                     store.updateAll { list -> list.filter { it.busy }.forEach { it.busy = false; it.lastError = error.message } }
-                    notify(project, "Claude failed: ${error.message}", NotificationType.ERROR)
+                    notify(project, "${aiName()} failed: ${error.message}", NotificationType.ERROR)
                 }
 
                 override fun onCancel() {

@@ -121,13 +121,18 @@ Writing the reply:
         }
     }
 
+    /** Lin may give the AI another name in Settings → Tools → Coin-coin. */
+    private fun nameRule(): String = aiName().let { n ->
+        if (n == CoinCoinSettings.DEFAULT_AI_NAME) "" else "\nIn this plugin Lin calls you \"$n\". Answer to that name; you are still Claude underneath."
+    }
+
     fun run(basePath: String, prompt: String, resumeSession: String?, indicator: ProgressIndicator): ClaudeResult {
         val cmd = GeneralCommandLine(findClaude())
             .withWorkDirectory(basePath)
             .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
             .withCharset(Charsets.UTF_8)
         cmd.addParameters("-p", "--output-format", "json", "--json-schema", SCHEMA.replace(Regex("\\s+"), " "),
-            "--append-system-prompt", RULES, "--allowedTools", READ_ONLY_TOOLS)
+            "--append-system-prompt", RULES + nameRule(), "--allowedTools", READ_ONLY_TOOLS)
         if (resumeSession != null) cmd.addParameters("--resume", resumeSession)
 
         val handler = CapturingProcessHandler(cmd)

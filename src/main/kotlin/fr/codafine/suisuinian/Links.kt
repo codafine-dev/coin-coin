@@ -66,7 +66,7 @@ fun applyAck(project: Project, t: ReviewThread) {
     val decision = Proposals.decisionOf(t)
     val written = t.startLine > 0 && !t.stale &&
         (CodeEdits.hasDecisionAbove(project, t) || CodeEdits.insertDecision(project, t, "ACK", decision))
-    val ai = t.messages.lastOrNull { it.authorKind == AuthorKind.AI }?.displayName ?: "Claude"
+    val ai = t.messages.lastOrNull { it.authorKind == AuthorKind.AI }?.displayName ?: aiName()
     ReviewStore.get(project).update(t.id) {
         it.messages += Message(ai, "[ACK] 决定：$decision", kind = AuthorKind.AI, type = MsgType.ACK,
             at = if (written) "${it.file}:${maxOf(1, it.startLine - 1)}" else null)

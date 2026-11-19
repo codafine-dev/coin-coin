@@ -47,7 +47,7 @@ data class Message(
     val authorKind: AuthorKind get() = kind ?: if (author.equals("lin", true)) AuthorKind.ME else AuthorKind.AI
     val displayName: String get() = when {
         author.equals("lin", true) -> "Lin"
-        author.equals("claude", true) -> "Claude"
+        author.equals("claude", true) -> aiName()
         else -> author
     }
 }

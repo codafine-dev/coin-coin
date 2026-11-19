@@ -18,6 +18,8 @@
                     factoryClass="fr.codafine.suisuinian.ReviewToolWindowFactory"/>
         <editorFactoryListener implementation="fr.codafine.suisuinian.GutterMarkers$EditorListener"/>
         <notificationGroup id="SuiSuiNian" displayType="BALLOON"/>
+        <applicationConfigurable parentId="tools" instance="fr.codafine.suisuinian.CoinCoinConfigurable"
+                                 id="fr.codafine.suisuinian.settings" displayName="Coin-coin"/>
         <fileEditorProvider implementation="fr.codafine.suisuinian.SideBySideProvider"/>
         <postStartupActivity implementation="fr.codafine.suisuinian.ChangeContextStartup"/>
         <toolWindow id="Coin-coin Files" anchor="left" icon="AllIcons.Toolwindows.ToolWindowMessages"
@@ -44,7 +46,7 @@
             <add-to-group group-id="Diff.EditorPopupMenu" relative-to-action="SuiSuiNian.AddComment" anchor="after"/>
         </action>
         <action id="SuiSuiNian.Submit" class="fr.codafine.suisuinian.SubmitAction"
-                text="Submit Comments to Claude" description="Send draft comments to Claude"
+                text="Submit Comments to Claude" description="Send draft comments to the AI (name in Settings → Tools → Coin-coin)"
                 icon="AllIcons.Actions.Execute">
             <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift S"/>
             <add-to-group group-id="EditorPopupMenu" relative-to-action="SuiSuiNian.AddComment" anchor="after"/>
