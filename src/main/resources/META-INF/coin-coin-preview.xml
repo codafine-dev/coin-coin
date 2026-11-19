@@ -1,0 +1,15 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Coin-coin Preview" anchor="right" icon="AllIcons.Actions.Preview" doNotActivateOnStart="true"
+                    factoryClass="fr.codafine.suisuinian.HtmlPreviewToolWindowFactory"/>
+    </extensions>
+    <actions>
+        <action id="SuiSuiNian.PreviewHtml" class="fr.codafine.suisuinian.PreviewHtmlAction"
+                text="Coin-coin Preview" description="Show this HTML file in a browser panel; select text there to comment"
+                icon="AllIcons.Actions.Preview">
+            <add-to-group group-id="EditorContextBarMenu" anchor="first"/>
+            <add-to-group group-id="EditorPopupMenu" relative-to-action="SuiSuiNian.Submit" anchor="after"/>
+            <add-to-group group-id="SuiSuiNian.ToolsMenu" anchor="after" relative-to-action="SuiSuiNian.Submit"/>
+        </action>
+    </actions>
+</idea-plugin>

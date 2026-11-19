@@ -63,6 +63,7 @@ data class ReviewThread(
     var startLine: Int,        // 1-based, inclusive (re-anchored when the file moves around)
     var endLine: Int,
     var code: String,          // the selected code, used to re-anchor and to detect 💤
+    var quote: String? = null,  // text selected in the HTML preview (what you meant inside those lines)
     val messages: MutableList<Message> = mutableListOf(),
     var status: Status = Status.WAITING,
     // small marks on top of the color

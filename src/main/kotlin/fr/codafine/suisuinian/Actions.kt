@@ -7,6 +7,7 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonDataKeys
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorKind
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -75,30 +76,40 @@ abstract class AddOnSelectionAction(private val reference: Boolean) : AnAction()
         var endLine = doc.getLineNumber(if (sel.hasSelection()) sel.selectionEnd else editor.caretModel.offset)
         // A selection that ends at column 0 of the next line doesn't really include that line.
         if (sel.hasSelection() && endLine > startLine && doc.getLineStartOffset(endLine) == sel.selectionEnd) endLine--
-        val code = doc.getText(com.intellij.openapi.util.TextRange(doc.getLineStartOffset(startLine), doc.getLineEndOffset(endLine)))
-
-        val label = if (startLine == endLine) "line ${startLine + 1}" else "lines ${startLine + 1}-${endLine + 1}"
-        val text = if (reference) Messages.showMultilineInputDialog(project,
-            "Reference on ${vfile.name}, $label. The AI gets this code as context, it won't reply to it.\n" +
-                "Optional note (why it matters, e.g. \"same pattern as here\"):",
-            "Add Reference", "", null, null)?.trim() ?: return
-        else Messages.showMultilineInputDialog(project,
-            "Your comment on ${vfile.name}, $label.\nEnd with ? for a question, ! to ask for a change.",
-            "Add Review Comment", "", null, null)?.trim()
-        if (!reference && text.isNullOrEmpty()) return
-
-        val thread = ReviewThread(file = relativePath(project, vfile), startLine = startLine + 1, endLine = endLine + 1, code = code,
-            status = if (reference) Status.REFERENCE else Status.WAITING)
-        thread.messages.add(if (reference) Message("Lin", text.orEmpty().ifEmpty { "(reference)" }, kind = AuthorKind.ME, type = MsgType.REFERENCE)
-            else Message("Lin", text!!, kind = AuthorKind.ME, type = intentOf(text)))
-        val firstInFile = ReviewStore.get(project).threadsFor(thread.file).isEmpty()
-        thread.changeId = ChangeContext.get(project).head?.changeId
-        ReviewStore.get(project).add(thread)
-        ChangeContext.get(project).assign(listOf(thread))   // the exact commit, by git blame
-        // First comment in this file: reopen it side by side so the comment shows next to the code.
         // Not from a diff: you are reviewing the change there, so stay in the diff (the gutter shows the thread).
-        if (firstInFile && !inDiff) SideBySide.open(project, thread.file, thread.startLine)
+        addThread(project, vfile, doc, startLine, endLine, reference, openSideBySide = !inDiff)
     }
+}
+
+/**
+ * Asks for the comment, then saves the thread on lines [startLine]..[endLine] (0-based) of [vfile].
+ * [quote] = the text selected in the HTML preview, kept so the preview can highlight it and Claude knows what you meant.
+ */
+fun addThread(project: Project, vfile: VirtualFile, doc: Document, startLine: Int, endLine: Int, reference: Boolean,
+              quote: String? = null, openSideBySide: Boolean = true) {
+    val code = doc.getText(com.intellij.openapi.util.TextRange(doc.getLineStartOffset(startLine), doc.getLineEndOffset(endLine)))
+    val label = if (startLine == endLine) "line ${startLine + 1}" else "lines ${startLine + 1}-${endLine + 1}"
+    val on = if (quote != null) "«${quote.take(80)}${if (quote.length > 80) "…" else ""}» (${vfile.name}, $label)" else "${vfile.name}, $label"
+    val text = if (reference) Messages.showMultilineInputDialog(project,
+        "Reference on $on. The AI gets this code as context, it won't reply to it.\n" +
+            "Optional note (why it matters, e.g. \"same pattern as here\"):",
+        "Add Reference", "", null, null)?.trim() ?: return
+    else Messages.showMultilineInputDialog(project,
+        "Your comment on $on.\nEnd with ? for a question, ! to ask for a change.",
+        "Add Review Comment", "", null, null)?.trim()
+    if (!reference && text.isNullOrEmpty()) return
+
+    val thread = ReviewThread(file = relativePath(project, vfile), startLine = startLine + 1, endLine = endLine + 1, code = code,
+        status = if (reference) Status.REFERENCE else Status.WAITING)
+    thread.quote = quote
+    thread.messages.add(if (reference) Message("Lin", text.orEmpty().ifEmpty { "(reference)" }, kind = AuthorKind.ME, type = MsgType.REFERENCE)
+        else Message("Lin", text!!, kind = AuthorKind.ME, type = intentOf(text)))
+    val firstInFile = ReviewStore.get(project).threadsFor(thread.file).isEmpty()
+    thread.changeId = ChangeContext.get(project).head?.changeId
+    ReviewStore.get(project).add(thread)
+    ChangeContext.get(project).assign(listOf(thread))   // the exact commit, by git blame
+    // First comment in this file: reopen it side by side so the comment shows next to the code.
+    if (firstInFile && openSideBySide) SideBySide.open(project, thread.file, thread.startLine)
 }
 
 /** Send every ⚪ thread to Claude in one run. Replies land as 🟣 (explained) or 🟠 (proposed change). */

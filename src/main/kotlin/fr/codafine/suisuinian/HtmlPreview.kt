@@ -1,0 +1,347 @@
+package fr.codafine.suisuinian
+
+import com.google.gson.Gson
+import com.google.gson.JsonParser
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.ColorUtil
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.content.ContentFactory
+import com.intellij.ui.jcef.JBCefApp
+import com.intellij.ui.jcef.JBCefBrowser
+import com.intellij.ui.jcef.JBCefBrowserBase
+import com.intellij.ui.jcef.JBCefJSQuery
+import com.intellij.util.Alarm
+import org.jsoup.Jsoup
+import org.jsoup.nodes.DataNode
+import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
+import java.awt.BorderLayout
+import javax.swing.JPanel
+import javax.swing.SwingConstants
+
+/**
+ * Coin-coin Preview: the HTML file rendered in a browser panel on the right.
+ * Select text in the page → 🦆 button → a thread on the source lines of that block.
+ * Commented passages are highlighted, with a dot in the status color; a click on the dot jumps to the code.
+ */
+object HtmlPreview {
+    const val TOOL_WINDOW_ID = "Coin-coin Preview"
+
+    fun isHtml(vf: VirtualFile?) = vf != null && vf.isInLocalFileSystem && vf.extension?.lowercase() in setOf("html", "htm")
+
+    fun open(project: Project, vf: VirtualFile) {
+        val tw = ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID) ?: return
+        tw.show { panel(tw)?.show(vf) }
+    }
+
+    fun panel(tw: ToolWindow): HtmlPreviewPanel? = tw.contentManager.contents.firstOrNull()?.component as? HtmlPreviewPanel
+
+    /**
+     * Adds data-cc-l / data-cc-e (first and last source line, 1-based) to every element in the body,
+     * so a selection in the page can be traced back to lines in the file.
+     * An element with no written end tag (`<li>` without `</li>`) ends where its last child ends.
+     */
+    fun annotate(html: String, baseUri: String): org.jsoup.nodes.Document {
+        val doc = Jsoup.parse(html, baseUri, Parser.htmlParser().setTrackPosition(true))
+        doc.outputSettings().prettyPrint(false)
+        val ends = HashMap<Element, Int>()
+        for (el in doc.body().allElements.reversed()) {      // children before their parents
+            if (el === doc.body()) continue
+            val r = el.sourceRange()
+            if (!r.isTracked) continue
+            val start = r.start().lineNumber()
+            // A written end tag has a length; an implied one (`<li>` closed by the next `<li>`) has none.
+            val endTag = el.endSourceRange()
+            var end = if (endTag.isTracked && endTag.end().pos() > endTag.start().pos()) endTag.end().lineNumber() else start
+            el.children().forEach { c -> ends[c]?.let { end = maxOf(end, it) } }
+            ends[el] = end
+            el.attr("data-cc-l", start.toString())
+            el.attr("data-cc-e", end.toString())
+        }
+        return doc
+    }
+}
+
+class HtmlPreviewToolWindowFactory : ToolWindowFactory, DumbAware {
+    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        val content = if (JBCefApp.isSupported()) {
+            val panel = HtmlPreviewPanel(project)
+            ContentFactory.getInstance().createContent(panel, "", false).also { Disposer.register(it, panel) }
+        } else {
+            ContentFactory.getInstance().createContent(
+                JBLabel("This PyCharm has no built-in browser (JCEF), so the preview can't run.", SwingConstants.CENTER), "", false)
+        }
+        toolWindow.contentManager.addContent(content)
+        // Opened from the tool window bar: show the HTML file you are on.
+        FileEditorManager.getInstance(project).selectedFiles.firstOrNull { HtmlPreview.isHtml(it) }?.let { HtmlPreview.panel(toolWindow)?.show(it) }
+    }
+}
+
+/** "Coin-coin Preview" in the editor bar, only on .html files. */
+class PreviewHtmlAction : AnAction(), DumbAware {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun update(e: AnActionEvent) {
+        e.presentation.isEnabledAndVisible = e.project != null && HtmlPreview.isHtml(e.getData(CommonDataKeys.VIRTUAL_FILE))
+    }
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val vf = e.getData(CommonDataKeys.VIRTUAL_FILE) ?: return
+        HtmlPreview.open(project, vf)
+    }
+}
+
+class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), Disposable {
+    private val browser = JBCefBrowser.createBuilder().build()
+    private val query = JBCefJSQuery.create(browser as JBCefBrowserBase)
+    private val alarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
+    private val empty = JBLabel("Open an .html file and press Coin-coin Preview.", SwingConstants.CENTER)
+    private var file: VirtualFile? = null
+    private var scrollY = 0
+    private val gson = Gson()
+
+    init {
+        add(empty, BorderLayout.CENTER)
+        Disposer.register(this, browser)
+        Disposer.register(this, query)
+        query.addHandler { payload -> onMessage(payload); null }
+
+        val bus = project.messageBus.connect(this)
+        // Saved (or changed on disk) → reload, with a small delay so typing doesn't reload all the time.
+        bus.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
+            override fun after(events: List<VFileEvent>) {
+                if (file != null && events.any { it.file == file }) schedule(400)
+            }
+        })
+        // Thread added, answered, resolved → redraw the dots.
+        bus.subscribe(ReviewStore.TOPIC, ReviewListener { schedule(150) })
+        // Switch to another HTML file while the preview is open → follow it.
+        bus.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+            override fun selectionChanged(event: FileEditorManagerEvent) {
+                val vf = event.newFile ?: return
+                val tw = ToolWindowManager.getInstance(project).getToolWindow(HtmlPreview.TOOL_WINDOW_ID) ?: return
+                if (tw.isVisible && HtmlPreview.isHtml(vf) && vf != file) show(vf)
+            }
+        })
+    }
+
+    fun show(vf: VirtualFile) {
+        if (vf != file) scrollY = 0
+        file = vf
+        if (empty.parent != null) { remove(empty); add(browser.component, BorderLayout.CENTER); revalidate() }
+        render()
+    }
+
+    private fun schedule(ms: Int) {
+        alarm.cancelAllRequests()
+        alarm.addRequest({ render() }, ms)
+    }
+
+    private fun render() {
+        val vf = file ?: return
+        if (!vf.isValid) return
+        // The document, not the disk: same thing after a save, and threads follow the document's lines.
+        val text = FileDocumentManager.getInstance().getDocument(vf)?.text ?: VfsUtilCore.loadText(vf)
+        val doc = HtmlPreview.annotate(text, vf.url)
+        // DataNode, not text: jsoup would escape & and < inside <script> and break the code.
+        doc.head().appendElement("style").appendChild(DataNode(CSS + statusCss()))
+        doc.body().appendElement("script").appendChild(DataNode(
+            "window.__cc = " + gson.toJson(pageData(vf)).replace("</", "<\\/") + ";\n" +
+                "function __ccSend(o){ var payload = JSON.stringify(o); " + query.inject("payload") + " }\n" + JS))
+        // Served at the file's own file:// URL, so relative CSS, images and scripts load as in a browser.
+        browser.loadHTML(doc.outerHtml(), vf.url)
+    }
+
+    private fun pageData(vf: VirtualFile): Map<String, Any> {
+        val threads = ReviewStore.get(project).threadsFor(relativePath(project, vf)).filter { it.startLine > 0 }.map { t ->
+            mapOf("id" to t.id, "l" to t.startLine, "e" to t.endLine, "s" to t.status.name,
+                "c" to "#" + ColorUtil.toHex(StatusStyle.color(t.status)), "q" to (t.quote ?: ""),
+                "tip" to StatusStyle.label(t.status) + " — " + (t.messages.firstOrNull()?.text ?: "").take(200))
+        }
+        return mapOf("threads" to threads, "scroll" to scrollY)
+    }
+
+    private fun statusCss() = Status.entries.joinToString("\n") { s ->
+        val hex = ColorUtil.toHex(StatusStyle.color(s))
+        "::highlight(cc-${s.name}) { background-color: #${hex}40; }"
+    }
+
+    /** Messages from the page: {type: comment | jump | scroll}. Runs on a CEF thread. */
+    private fun onMessage(payload: String) {
+        val o = runCatching { JsonParser.parseString(payload).asJsonObject }.getOrNull() ?: return
+        when (o.get("type")?.asString) {
+            "scroll" -> scrollY = o.get("y")?.asInt ?: 0
+            "comment" -> ApplicationManager.getApplication().invokeLater {
+                val vf = file ?: return@invokeLater
+                val doc = FileDocumentManager.getInstance().getDocument(vf) ?: return@invokeLater
+                if (doc.lineCount == 0) return@invokeLater
+                val start = (o.get("start").asInt - 1).coerceIn(0, doc.lineCount - 1)
+                val end = (o.get("end").asInt - 1).coerceIn(start, doc.lineCount - 1)
+                val quote = o.get("text")?.asString?.trim()?.takeIf { it.isNotEmpty() }
+                addThread(project, vf, doc, start, end, reference = false, quote = quote, openSideBySide = false)
+            }
+            "jump" -> ApplicationManager.getApplication().invokeLater {
+                val vf = file ?: return@invokeLater
+                val t = ReviewStore.get(project).find(o.get("id").asString) ?: return@invokeLater
+                OpenFileDescriptor(project, vf, (t.startLine - 1).coerceAtLeast(0), 0).navigate(true)
+                DockFocus.show(project, t.id)
+            }
+        }
+    }
+
+    override fun dispose() {}
+
+    companion object {
+        private val CSS = """
+            #cc-btn { position: absolute; display: none; z-index: 2147483647; padding: 3px 9px; border-radius: 12px;
+              background: #222; color: #fff; font: 13px system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+            .cc-dot { position: absolute; width: 12px; height: 12px; border-radius: 50%; z-index: 2147483646; cursor: pointer;
+              border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
+            .cc-block { box-shadow: inset 3px 0 0 var(--cc); background-color: color-mix(in srgb, var(--cc) 10%, transparent); }
+        """.trimIndent()
+
+        /** Selection → 🦆 button (or Ctrl+Alt+Shift+C), highlights and dots, scroll kept across reloads. */
+        private val JS = """
+(function () {
+  var CC = window.__cc || { threads: [] };
+  function block(n) { while (n && n.nodeType !== 1) n = n.parentNode; return n ? n.closest('[data-cc-l]') : null; }
+  function lines(el) { return [+el.getAttribute('data-cc-l'), +el.getAttribute('data-cc-e')]; }
+
+  // ---- select text → comment
+  var btn = document.createElement('div');
+  btn.id = 'cc-btn'; btn.textContent = '🦆 Coin-coin';
+  document.body.appendChild(btn);
+  function selection() {
+    var s = window.getSelection();
+    if (!s || s.isCollapsed || !s.rangeCount) return null;
+    var text = s.toString().trim();
+    if (!text) return null;
+    var a = block(s.anchorNode), f = block(s.focusNode);
+    if (!a || !f) return null;
+    var la = lines(a), lf = lines(f);
+    // A selection across several tags: from the first block's first line to the last block's last line.
+    return { type: 'comment', start: Math.min(la[0], lf[0]), end: Math.max(la[1], lf[1]), text: text.slice(0, 2000) };
+  }
+  document.addEventListener('mouseup', function (e) {
+    if (e.target === btn) return;
+    setTimeout(function () {
+      var info = selection();
+      if (!info) { btn.style.display = 'none'; return; }
+      var r = window.getSelection().getRangeAt(0).getBoundingClientRect();
+      btn.style.top = (r.bottom + window.scrollY + 6) + 'px';
+      btn.style.left = (r.left + window.scrollX) + 'px';
+      btn.style.display = 'block';
+    }, 0);
+  });
+  btn.addEventListener('mousedown', function (e) {
+    e.preventDefault(); e.stopPropagation();
+    var info = selection();
+    btn.style.display = 'none';
+    if (info) __ccSend(info);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyC') {
+      var info = selection();
+      if (info) { e.preventDefault(); __ccSend(info); }
+    }
+  });
+
+  // ---- scroll position, so a reload after save doesn't jump to the top
+  var st = 0;
+  window.addEventListener('scroll', function () {
+    clearTimeout(st);
+    st = setTimeout(function () { __ccSend({ type: 'scroll', y: Math.round(window.scrollY) }); }, 150);
+  });
+
+  // ---- find the quote inside an element (whitespace may differ between the page and the selection)
+  function findText(root, quote) {
+    var words = quote.trim().split(/\s+/).map(function (w) { return w.replace(/[.*+?^${'$'}{}()|[\]\\]/g, '\\${'$'}&'); });
+    if (!words.length || !words[0]) return null;
+    var nodes = [], all = '', w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), n;
+    while ((n = w.nextNode())) { nodes.push([n, all.length]); all += n.data; }
+    var m = new RegExp(words.join('\\s+')).exec(all);
+    if (!m) return null;
+    function at(pos) {
+      for (var i = nodes.length - 1; i >= 0; i--) if (nodes[i][1] <= pos) return [nodes[i][0], pos - nodes[i][1]];
+      return null;
+    }
+    var s = at(m.index), e = at(m.index + m[0].length);
+    if (!s || !e) return null;
+    var range = document.createRange();
+    range.setStart(s[0], s[1]);
+    range.setEnd(e[0], Math.min(e[1], e[0].data.length));
+    return range;
+  }
+
+  // ---- highlights and dots
+  function draw() {
+    document.querySelectorAll('.cc-dot').forEach(function (d) { d.remove(); });
+    document.querySelectorAll('.cc-block').forEach(function (d) { d.classList.remove('cc-block'); d.style.removeProperty('--cc'); });
+    var marks = {}, perTop = {};
+    var all = Array.prototype.slice.call(document.querySelectorAll('[data-cc-l]'));
+    CC.threads.forEach(function (t) {
+      // Blocks fully inside the thread's lines, outermost only.
+      var inside = all.filter(function (el) { var x = lines(el); return x[0] >= t.l && x[1] <= t.e; });
+      var targets = inside.filter(function (el) {
+        var p = el.parentElement && el.parentElement.closest('[data-cc-l]');
+        return !p || inside.indexOf(p) < 0;
+      });
+      if (!targets.length) {
+        // Lines inside one big block: take the smallest block that contains them.
+        var around = all.filter(function (el) { var x = lines(el); return x[0] <= t.l && x[1] >= t.e; });
+        around.sort(function (a, b) { var x = lines(a), y = lines(b); return (x[1] - x[0]) - (y[1] - y[0]); });
+        if (around.length) targets = [around[0]];
+      }
+      if (!targets.length) return;
+      var range = null;
+      if (t.q && window.CSS && CSS.highlights) {
+        for (var i = 0; i < targets.length && !range; i++) range = findText(targets[i], t.q);
+        if (!range && targets.length > 1) range = findText(targets[0].parentElement || document.body, t.q);
+      }
+      if (range) (marks[t.s] = marks[t.s] || []).push(range);
+      else targets.forEach(function (el) { el.classList.add('cc-block'); el.style.setProperty('--cc', t.c); });
+
+      var r = (range || targets[0]).getBoundingClientRect();
+      var top = Math.round(r.top + window.scrollY);
+      var k = perTop[top] = (perTop[top] || 0) + 1;
+      var dot = document.createElement('div');
+      dot.className = 'cc-dot'; dot.title = t.tip;
+      dot.style.background = t.c;
+      dot.style.top = (top + 2) + 'px';
+      dot.style.left = (2 + (k - 1) * 14) + 'px';
+      dot.addEventListener('click', function () { __ccSend({ type: 'jump', id: t.id }); });
+      document.body.appendChild(dot);
+    });
+    if (window.CSS && CSS.highlights) {
+      CSS.highlights.clear();
+      Object.keys(marks).forEach(function (s) { CSS.highlights.set('cc-' + s, new Highlight(...marks[s])); });
+    }
+  }
+  draw();
+  if (CC.scroll) window.scrollTo(0, CC.scroll);
+  window.addEventListener('load', function () { draw(); if (CC.scroll) window.scrollTo(0, CC.scroll); });
+  window.addEventListener('resize', draw);
+})();
+""".trimIndent()
+    }
+}

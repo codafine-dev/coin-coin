@@ -71,6 +71,8 @@ Marks (true/false):
 - needs_choice: you give Lin several options to pick from.
 - disagrees: Lin (or a reviewer) thought it was a problem, and you think it is not.
 - worth_noting: the answer is a project rule, trap or convention worth writing into CLAUDE.md.
+An HTML file can be a document Lin reads in the preview (a page, not code); "text Lin selected" tells you which words Lin means.
+Same rule there: answer and investigate first. Change the document (colors, bold, tables, rewording) only after Lin approves.
 "References" at the top of the prompt are context only: never reply to them, they have no thread id.
 Lines like "# [DONE] 决定：…" / "# [ACK] 决定：…" in the code are past decisions. Respect them.
 
@@ -108,6 +110,7 @@ Writing the reply:
         for (t in threads) {
             appendLine("=== thread id: ${t.id} ===")
             if (t.startLine > 0) appendLine("file: ${t.file}, lines ${t.startLine}-${t.endLine}") else appendLine("file: ${t.file} (whole file / change)")
+            t.quote?.let { appendLine("text Lin selected in the rendered page (HTML preview): \"${it.take(1000)}\"") }
             if (t.stale) appendLine("NOTE: the code below no longer matches the file exactly (it changed since).")
             if (t.code.isNotBlank()) { appendLine("code:"); appendLine("```"); appendLine(t.code.take(4000)); appendLine("```") }
             for (m in t.messages) {

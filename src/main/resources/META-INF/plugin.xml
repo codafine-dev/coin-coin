@@ -10,6 +10,8 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <!-- HTML preview: needs the built-in browser (JCEF). Without it, everything else still works. -->
+    <depends optional="true" config-file="coin-coin-preview.xml">com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="Coin-coin" anchor="right" icon="AllIcons.Toolwindows.ToolWindowMessages"

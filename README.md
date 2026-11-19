@@ -59,6 +59,23 @@ Authors have their own colors (name + dot): **you** blue, **AI** cyan (Claude, G
 - **Coin-coin Files** (left): files with comments → click = code + conversations side by side.
 - **Coin-coin** (dock, right): the whole history.
 
+### HTML preview: comment on the page, not the tags
+
+On an `.html` file, press **Coin-coin Preview** (editor bar at the top right, right-click menu, or **Tools → Coin-coin**).
+The page opens in a browser panel on the right. Relative CSS and images load as in a real browser, and the page
+reloads shortly after each save.
+
+- Select text in the page → a **🦆 Coin-coin** button appears under it (or press `Ctrl+Alt+Shift+C`).
+  The thread goes on the source lines of the blocks you selected (a `<p>`, a `<li>`…), and keeps the selected text,
+  so Claude knows which words you mean. The same text twice on the page is not a problem: each block knows its own lines.
+- Commented passages are highlighted in the status color, with a dot in the margin. A click on the dot jumps to the code
+  and shows the thread.
+- Claude follows the same rule as for code: it answers first, and changes the document (colors, bold, tables, rewording)
+  only after you Approve. `[DONE]` / `[ACK]` go in the file as `<!-- [DONE] 决定：… -->`
+  (`{# … #}` in Django / Jinja templates, so they never reach the browser).
+
+The preview needs PyCharm's built-in browser (JCEF). Without it, the rest of the plugin works the same.
+
 ### Threads follow the commit (Gerrit Change-Id)
 A rebase or amend changes the commit hash, but not the `Change-Id: I…` line, and Gerrit uses that line to find the change.
 So each thread keeps the Change-Id of the commit that wrote its lines (`git blame`; lines not committed yet → HEAD's change).
@@ -103,7 +120,7 @@ Claude CLI is found at `~/.local/bin/claude` (or similar). Override with `SUISUI
 
 ```bash
 export JAVA_HOME=/snap/pycharm-community/current/jbr   # any JDK 21+ works
-./gradlew buildPlugin                                  # → build/distributions/coin-coin-0.1.0.zip
+./gradlew buildPlugin                                  # → build/distributions/coin-coin-0.2.0.zip
 ./gradlew runIde                                       # try it in a sandbox PyCharm
 ```
 

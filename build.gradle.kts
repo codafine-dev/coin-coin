@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "fr.codafine"
-version = "0.1.0"
+version = "0.2.0"
 
 repositories {
     mavenCentral()
@@ -18,6 +18,7 @@ java { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaV
 dependencies {
     intellijPlatform {
         local(providers.gradleProperty("localIde"))
+        bundledPlugin("com.intellij.modules.jcef")
     }
 }
 
