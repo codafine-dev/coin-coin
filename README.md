@@ -59,14 +59,14 @@ Authors have their own colors (name + dot): **you** blue, **AI** cyan (Claude, G
 - **Coin-coin Files** (left): files with comments → click = code + conversations side by side.
 - **Coin-coin** (dock, right): the whole history.
 
-### HTML preview: comment on the page, not the tags
+### HTML and Markdown preview: comment on the page, not the tags
 
-On an `.html` file, press **Coin-coin Preview** (editor bar at the top right, right-click menu, or **Tools → Coin-coin**).
+On an `.html` or `.md` file, press **Coin-coin Preview** (editor bar at the top right, right-click menu, or **Tools → Coin-coin**).
 The page opens in a browser panel on the right. Relative CSS and images load as in a real browser, and the page
 reloads shortly after each save.
 
 - Select text in the page → a **🦆 Coin-coin** button appears under it (or press `Ctrl+Alt+Shift+C`).
-  The thread goes on the source lines of the blocks you selected (a `<p>`, a `<li>`…), and keeps the selected text,
+  The thread goes on the source lines of the blocks you selected (a paragraph, a list item, a table cell…), and keeps the selected text,
   so Claude knows which words you mean. The same text twice on the page is not a problem: each block knows its own lines.
 - Commented passages are highlighted in the status color, with a dot in the margin. A click on the dot jumps to the code
   and shows the thread.
@@ -74,6 +74,7 @@ reloads shortly after each save.
   only after you Approve. `[DONE]` / `[ACK]` go in the file as `<!-- [DONE] 决定：… -->`
   (`{# … #}` in Django / Jinja templates, so they never reach the browser).
 
+PyCharm's own Markdown preview belongs to the Markdown plugin, so comments only work in Coin-coin Preview.
 The preview needs PyCharm's built-in browser (JCEF). Without it, the rest of the plugin works the same.
 
 ### Give the AI another name

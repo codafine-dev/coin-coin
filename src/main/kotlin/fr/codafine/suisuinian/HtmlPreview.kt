@@ -32,6 +32,9 @@ import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.ui.jcef.JBCefBrowserBase
 import com.intellij.ui.jcef.JBCefJSQuery
 import com.intellij.util.Alarm
+import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
+import org.intellij.markdown.html.HtmlGenerator
+import org.intellij.markdown.parser.MarkdownParser
 import org.jsoup.Jsoup
 import org.jsoup.nodes.DataNode
 import org.jsoup.nodes.Element
@@ -49,6 +52,47 @@ object HtmlPreview {
     const val TOOL_WINDOW_ID = "Coin-coin Preview"
 
     fun isHtml(vf: VirtualFile?) = vf != null && vf.isInLocalFileSystem && vf.extension?.lowercase() in setOf("html", "htm")
+    fun isMarkdown(vf: VirtualFile?) = vf != null && vf.isInLocalFileSystem && vf.extension?.lowercase() in setOf("md", "markdown")
+    fun isPreviewable(vf: VirtualFile?) = isHtml(vf) || isMarkdown(vf)
+
+    /**
+     * Markdown → a full HTML page where every element carries data-cc-l / data-cc-e (lines in the .md file).
+     * The JetBrains parser marks each tag with md-src-pos="start..end" (offsets in the source); we turn those into lines.
+     */
+    fun markdownPage(md: String, baseUri: String): org.jsoup.nodes.Document {
+        val flavour = GFMFlavourDescriptor()
+        val tree = MarkdownParser(flavour).buildMarkdownTreeFromString(md)
+        val body = HtmlGenerator(md, tree, flavour, true).generateHtml()
+        val doc = Jsoup.parse("<!doctype html><html><head><meta charset=\"utf-8\"></head>$body</html>", baseUri)
+        doc.outputSettings().prettyPrint(false)
+        doc.head().appendElement("style").appendChild(DataNode(MD_CSS))
+        val lineStarts = mutableListOf(0).apply { md.forEachIndexed { i, c -> if (c == '\n') add(i + 1) } }
+        fun lineOf(offset: Int): Int {               // 1-based
+            val i = lineStarts.binarySearch(offset.coerceIn(0, md.length))
+            return (if (i >= 0) i else -i - 2) + 1
+        }
+        for (el in doc.body().allElements) {
+            val pos = el.attr("md-src-pos").takeIf { it.contains("..") } ?: continue
+            el.removeAttr("md-src-pos")
+            if (el === doc.body()) continue
+            val (a, b) = pos.split("..").map { it.trim().toIntOrNull() ?: 0 }
+            el.attr("data-cc-l", lineOf(a).toString())
+            el.attr("data-cc-e", lineOf(maxOf(a, b - 1)).toString())
+        }
+        return doc
+    }
+
+    private val MD_CSS = """
+        body { font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2328; background: #fff;
+          max-width: 860px; margin: 0 auto; padding: 16px 28px 48px; }
+        h1, h2 { border-bottom: 1px solid #d8dee4; padding-bottom: .3em; }
+        code { background: #f3f4f6; padding: .1em .35em; border-radius: 4px; font-size: 90%; }
+        pre { background: #f6f8fa; padding: 12px; border-radius: 6px; overflow: auto; }
+        pre code { background: none; padding: 0; }
+        blockquote { margin: 0; padding: 0 1em; color: #59636e; border-left: 4px solid #d1d9e0; }
+        table { border-collapse: collapse; } th, td { border: 1px solid #d1d9e0; padding: 6px 12px; }
+        img { max-width: 100%; }
+    """.trimIndent()
 
     fun open(project: Project, vf: VirtualFile) {
         val tw = ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID) ?: return
@@ -94,15 +138,15 @@ class HtmlPreviewToolWindowFactory : ToolWindowFactory, DumbAware {
         }
         toolWindow.contentManager.addContent(content)
         // Opened from the tool window bar: show the HTML file you are on.
-        FileEditorManager.getInstance(project).selectedFiles.firstOrNull { HtmlPreview.isHtml(it) }?.let { HtmlPreview.panel(toolWindow)?.show(it) }
+        FileEditorManager.getInstance(project).selectedFiles.firstOrNull { HtmlPreview.isPreviewable(it) }?.let { HtmlPreview.panel(toolWindow)?.show(it) }
     }
 }
 
-/** "Coin-coin Preview" in the editor bar, only on .html files. */
+/** "Coin-coin Preview" in the editor bar, only on .html and .md files. */
 class PreviewHtmlAction : AnAction(), DumbAware {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
     override fun update(e: AnActionEvent) {
-        e.presentation.isEnabledAndVisible = e.project != null && HtmlPreview.isHtml(e.getData(CommonDataKeys.VIRTUAL_FILE))
+        e.presentation.isEnabledAndVisible = e.project != null && HtmlPreview.isPreviewable(e.getData(CommonDataKeys.VIRTUAL_FILE))
     }
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
@@ -115,7 +159,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     private val browser = JBCefBrowser.createBuilder().build()
     private val query = JBCefJSQuery.create(browser as JBCefBrowserBase)
     private val alarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
-    private val empty = JBLabel("Open an .html file and press Coin-coin Preview.", SwingConstants.CENTER)
+    private val empty = JBLabel("Open an .html or .md file and press Coin-coin Preview.", SwingConstants.CENTER)
     private var file: VirtualFile? = null
     private var scrollY = 0
     private val gson = Gson()
@@ -140,7 +184,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
             override fun selectionChanged(event: FileEditorManagerEvent) {
                 val vf = event.newFile ?: return
                 val tw = ToolWindowManager.getInstance(project).getToolWindow(HtmlPreview.TOOL_WINDOW_ID) ?: return
-                if (tw.isVisible && HtmlPreview.isHtml(vf) && vf != file) show(vf)
+                if (tw.isVisible && HtmlPreview.isPreviewable(vf) && vf != file) show(vf)
             }
         })
     }
@@ -162,7 +206,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         if (!vf.isValid) return
         // The document, not the disk: same thing after a save, and threads follow the document's lines.
         val text = FileDocumentManager.getInstance().getDocument(vf)?.text ?: VfsUtilCore.loadText(vf)
-        val doc = HtmlPreview.annotate(text, vf.url)
+        val doc = if (HtmlPreview.isMarkdown(vf)) HtmlPreview.markdownPage(text, vf.url) else HtmlPreview.annotate(text, vf.url)
         // DataNode, not text: jsoup would escape & and < inside <script> and break the code.
         doc.head().appendElement("style").appendChild(DataNode(CSS + statusCss()))
         doc.body().appendElement("script").appendChild(DataNode(
