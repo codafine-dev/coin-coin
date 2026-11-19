@@ -115,3 +115,7 @@ On another computer, point the build at that machine's PyCharm:
 
 ## Later
 - [DONE] also answers "Done" on Gerrit and resolves the comment there.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
