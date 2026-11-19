@@ -1,0 +1,148 @@
+package fr.codafine.suisuinian
+
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.SimpleToolWindowPanel
+import com.intellij.openapi.util.Key
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.content.ContentFactory
+import com.intellij.util.messages.Topic
+import com.intellij.util.ui.UIUtil
+import javax.swing.JEditorPane
+import javax.swing.event.HyperlinkEvent
+
+/** The dock (right side): the history of every comment. */
+class ReviewToolWindowFactory : ToolWindowFactory {
+    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        val panel = ReviewPanel(project, toolWindow.disposable)
+        toolWindow.contentManager.addContent(ContentFactory.getInstance().createContent(panel, "", false))
+    }
+}
+
+/** "Show this thread in the dock": opens the dock, scrolls to the thread and frames it. */
+object DockFocus {
+    fun interface Listener { fun focus(id: String) }
+    val TOPIC = Topic.create("SuiSuiNian focus", Listener::class.java)
+    /** Kept for a dock that isn't built yet (first open). */
+    val PENDING = Key.create<String>("suisuinian.pendingFocus")
+
+    fun show(project: Project, id: String) {
+        project.putUserData(PENDING, id)
+        ToolWindowManager.getInstance(project).getToolWindow("Coin-coin")?.show {
+            project.messageBus.syncPublisher(TOPIC).focus(id)
+        }
+    }
+}
+
+class ReviewPanel(private val project: Project, parent: Disposable) : SimpleToolWindowPanel(true, true) {
+    private val store = ReviewStore.get(project)
+    private val expanded = mutableSetOf<String>()   // unfolded code blocks
+    private var focusedId: String? = null
+    private val view = JEditorPane().apply {
+        editorKit = StatusStyle.spaciousKit(ThreadHtml.LINE_SPACING)
+        isEditable = false
+        addHyperlinkListener { if (it.eventType == HyperlinkEvent.EventType.ACTIVATED) onLink(it.description) }
+    }
+    private val scroll = JBScrollPane(view)
+
+    init {
+        val am = ActionManager.getInstance()
+        val group = DefaultActionGroup().apply {
+            add(am.getAction("SuiSuiNian.Submit"))
+            addSeparator()
+            add(am.getAction("SuiSuiNian.Import"))
+            add(am.getAction("SuiSuiNian.ReviewPrompt"))
+            add(am.getAction("SuiSuiNian.Cleanup"))
+            add(am.getAction("SuiSuiNian.ExportNotes"))
+            addSeparator()
+            add(object : DumbAwareAction("Resolve All", "Mark every 🟢 changed thread as resolved", AllIcons.Actions.Checked) {
+                override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+                override fun update(e: AnActionEvent) { e.presentation.isEnabled = store.threads.any { it.status == Status.CHANGED } }
+                override fun actionPerformed(e: AnActionEvent) = resolve(project, store.threads)
+            })
+            add(object : DumbAwareAction("Clear Resolved", "Remove resolved threads", AllIcons.Actions.GC) {
+                override fun actionPerformed(e: AnActionEvent) = store.clearResolved()
+            })
+            add(object : com.intellij.openapi.actionSystem.ToggleAction("Show All Changes",
+                    "Also show the threads of other Gerrit changes (other branches)", AllIcons.Actions.ShowAsTree) {
+                override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
+                override fun isSelected(e: AnActionEvent) = ChangeContext.get(project).showAll
+                override fun setSelected(e: AnActionEvent, state: Boolean) { ChangeContext.get(project).showAll = state }
+            })
+            add(object : DumbAwareAction("Reload", "Re-read .suisuinian/threads.json", AllIcons.Actions.Refresh) {
+                override fun actionPerformed(e: AnActionEvent) { store.reload(); ChangeContext.get(project).refreshAsync() }
+            })
+        }
+        val toolbar = am.createActionToolbar("SuiSuiNian", group, true)
+        toolbar.targetComponent = this
+        setToolbar(toolbar.component)
+        setContent(scroll)
+        val bus = project.messageBus.connect(parent)
+        bus.subscribe(ReviewStore.TOPIC, ReviewListener {
+            ApplicationManager.getApplication().invokeLater { if (!project.isDisposed) render() }
+        })
+        bus.subscribe(DockFocus.TOPIC, DockFocus.Listener { id -> focus(id) })
+        project.getUserData(DockFocus.PENDING)?.let { focusedId = it }
+        render()
+        focusedId?.let { id -> ApplicationManager.getApplication().invokeLater { scrollTo(id) } }
+    }
+
+    private fun focus(id: String) {
+        project.putUserData(DockFocus.PENDING, null)
+        focusedId = id
+        render(keepScroll = false)
+        ApplicationManager.getApplication().invokeLater { scrollTo(id) }
+    }
+
+    private fun scrollTo(id: String) = view.scrollToReference("t-$id")
+
+    private fun render(keepScroll: Boolean = true) {
+        val fg = StatusStyle.hex(UIUtil.getLabelForeground())
+        val threads = store.threads.sortedWith(compareBy({ it.status == Status.RESOLVED }, { it.file }, { it.startLine }))
+        val html = buildString {
+            append("<html><body style='font-family:sans-serif;color:$fg;margin:10px'>")
+            val ctx = ChangeContext.get(project)
+            ctx.head?.let { h ->
+                val muted = if (com.intellij.ui.JBColor.isBright()) "#6e6e6e" else "#8c8c8c"
+                append("<div style='color:$muted;margin-bottom:10px'>Change: <b>${ReplyRenderer.esc(h.subject.take(70))}</b>")
+                if (ctx.chain.size > 1) append(" (+${ctx.chain.size - 1} below it in the branch)")
+                val hidden = store.hiddenCount
+                if (hidden > 0 && !ctx.showAll) append("<br>$hidden thread(s) on other changes are hidden.")
+                append("</div>")
+            }
+            val changed = threads.count { it.status == Status.CHANGED }
+            if (changed > 0) {
+                val green = StatusStyle.hex(StatusStyle.color(Status.CHANGED))
+                append("<div style='margin-bottom:12px'><a href='resolveall:' style='color:$green'><b>✔ Resolve all</b></a>" +
+                    " <span style='color:$fg'>($changed changed thread${if (changed > 1) "s" else ""})</span></div>")
+            }
+            if (threads.isEmpty()) append("<p>No comments yet.<br>Select lines in the editor → right-click → " +
+                "<b>Add Review Comment…</b> (Ctrl+Alt+Shift+C), then <b>Submit</b>.</p>")
+            for (t in threads) {
+                append(ThreadHtml.render(project, t, expanded, focused = t.id == focusedId))
+                append("<hr style='margin-top:14px;margin-bottom:14px'>")
+            }
+            append("</body></html>")
+        }
+        val viewport = scroll.viewport
+        val pos = viewport.viewPosition
+        view.text = html
+        if (keepScroll) ApplicationManager.getApplication().invokeLater { viewport.viewPosition = pos }
+    }
+
+    private fun onLink(link: String) {
+        val (cmd, id) = link.split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+        if (cmd == "resolveall") { resolve(project, store.threads); return }
+        if (cmd == "fold") { if (!expanded.remove(id)) expanded.add(id); render(); return }
+        handleCommonLink(project, cmd, id)
+    }
+}

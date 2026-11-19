@@ -1,0 +1,72 @@
+<idea-plugin>
+    <id>fr.codafine.suisuinian</id>
+    <name>Coin-coin</name>
+    <vendor>codafine</vendor>
+    <description><![CDATA[
+    Gerrit-style review comments inside PyCharm, answered by Claude Code.<br>
+    Select lines, add a comment, press <b>Submit</b>. Claude reads the repo and replies under
+    each comment, with clickable file:line links and code snippets.<br>
+    Comments are saved in <code>.suisuinian/threads.json</code> at the project root.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Coin-coin" anchor="right" icon="AllIcons.Toolwindows.ToolWindowMessages"
+                    factoryClass="fr.codafine.suisuinian.ReviewToolWindowFactory"/>
+        <editorFactoryListener implementation="fr.codafine.suisuinian.GutterMarkers$EditorListener"/>
+        <notificationGroup id="SuiSuiNian" displayType="BALLOON"/>
+        <fileEditorProvider implementation="fr.codafine.suisuinian.SideBySideProvider"/>
+        <postStartupActivity implementation="fr.codafine.suisuinian.ChangeContextStartup"/>
+        <toolWindow id="Coin-coin Files" anchor="left" icon="AllIcons.Toolwindows.ToolWindowMessages"
+                    factoryClass="fr.codafine.suisuinian.FilesToolWindowFactory"/>
+    </extensions>
+
+    <applicationListeners>
+        <listener class="fr.codafine.suisuinian.GitHeadListener" topic="com.intellij.openapi.vfs.newvfs.BulkFileListener"/>
+        <listener class="fr.codafine.suisuinian.GitActivationListener" topic="com.intellij.openapi.application.ApplicationActivationListener"/>
+    </applicationListeners>
+
+    <actions>
+        <action id="SuiSuiNian.AddComment" class="fr.codafine.suisuinian.AddCommentAction"
+                text="Add Review Comment…" description="Comment on the selected lines"
+                icon="AllIcons.General.Balloon">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift C"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+            <add-to-group group-id="Diff.EditorPopupMenu" anchor="first"/>
+        </action>
+        <action id="SuiSuiNian.AddReference" class="fr.codafine.suisuinian.AddReferenceAction"
+                text="Add Reference (No Reply)…" description="Give these lines to the AI as context; it won't reply to them"
+                icon="AllIcons.Nodes.Bookmark">
+            <add-to-group group-id="EditorPopupMenu" relative-to-action="SuiSuiNian.AddComment" anchor="after"/>
+            <add-to-group group-id="Diff.EditorPopupMenu" relative-to-action="SuiSuiNian.AddComment" anchor="after"/>
+        </action>
+        <action id="SuiSuiNian.Submit" class="fr.codafine.suisuinian.SubmitAction"
+                text="Submit Comments to Claude" description="Send draft comments to Claude"
+                icon="AllIcons.Actions.Execute">
+            <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift S"/>
+            <add-to-group group-id="EditorPopupMenu" relative-to-action="SuiSuiNian.AddComment" anchor="after"/>
+            <add-to-group group-id="MainToolbarRight" anchor="first"/>
+        </action>
+        <action id="SuiSuiNian.Import" class="fr.codafine.suisuinian.ImportAction"
+                text="Import Comments…" description="Paste Gerrit comments (JSON) or another AI's review lines"
+                icon="AllIcons.ToolbarDecorator.Import"/>
+        <action id="SuiSuiNian.ReviewPrompt" class="fr.codafine.suisuinian.ReviewPromptAction"
+                text="Copy Review Prompt" description="Diff + project rules + past decisions + output format, for another AI"
+                icon="AllIcons.Actions.Copy"/>
+        <action id="SuiSuiNian.Cleanup" class="fr.codafine.suisuinian.CleanupAction"
+                text="Clean Up [DONE] / [ACK]…" description="Delete every [DONE]/[ACK] comment block (one Ctrl+Z to undo)"
+                icon="AllIcons.Actions.GC"/>
+        <action id="SuiSuiNian.ExportNotes" class="fr.codafine.suisuinian.ExportNotesAction"
+                text="Export ⭐ to CLAUDE.md…" description="Append the starred threads to CLAUDE.md (one Ctrl+Z to undo)"
+                icon="AllIcons.Nodes.Favorite"/>
+        <group id="SuiSuiNian.ToolsMenu" text="Coin-coin" popup="true">
+            <reference ref="SuiSuiNian.Submit"/>
+            <reference ref="SuiSuiNian.Import"/>
+            <reference ref="SuiSuiNian.ReviewPrompt"/>
+            <reference ref="SuiSuiNian.Cleanup"/>
+            <reference ref="SuiSuiNian.ExportNotes"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </group>
+    </actions>
+</idea-plugin>

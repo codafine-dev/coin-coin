@@ -1,0 +1,240 @@
+package fr.codafine.suisuinian
+
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CommonDataKeys
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.EditorKind
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.Task
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.vfs.VfsUtilCore
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.wm.ToolWindowManager
+import java.awt.datatransfer.StringSelection
+
+fun notify(project: Project, text: String, type: NotificationType = NotificationType.INFORMATION) =
+    NotificationGroupManager.getInstance().getNotificationGroup("SuiSuiNian")
+        .createNotification(text, type).notify(project)
+
+fun relativePath(project: Project, file: VirtualFile): String {
+    val base = project.basePath ?: return file.path
+    return VfsUtilCore.getRelativePath(file, com.intellij.openapi.vfs.LocalFileSystem.getInstance().findFileByPath(base) ?: return file.path)
+        ?: file.path
+}
+
+fun showToolWindow(project: Project) = ToolWindowManager.getInstance(project).getToolWindow("Coin-coin")?.show()
+
+/**
+ * The file on disk behind this editor, or null if comments can't be anchored there.
+ * Works in a normal editor and on the right side of a diff (Commit tool window, Git log):
+ * that side edits the real document. The left side, or an old revision, is a copy in memory → null.
+ */
+fun commentableFile(editor: Editor): VirtualFile? {
+    val file = FileDocumentManager.getInstance().getFile(editor.document) ?: return null
+    return file.takeIf { it.isInLocalFileSystem }
+}
+
+/** A message ending with "!" asks for a change; anything else is a question. */
+fun intentOf(text: String) = if (text.trimEnd().endsWith("!")) MsgType.REQUEST else MsgType.QUESTION
+
+/** Select lines → write a comment → a ⚪ thread (waits for the AI). */
+class AddCommentAction : AddOnSelectionAction(reference = false)
+
+/** Select lines → a 📌 reference: sent to the AI as context with the questions, no reply expected. */
+class AddReferenceAction : AddOnSelectionAction(reference = true)
+
+abstract class AddOnSelectionAction(private val reference: Boolean) : AnAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+
+    override fun update(e: AnActionEvent) {
+        val editor = e.getData(CommonDataKeys.EDITOR)
+        val target = editor?.let { commentableFile(it) }
+        e.presentation.isEnabled = e.project != null && target != null
+        // In a diff, the old side is a copy in memory: its line numbers don't match the file on disk.
+        if (editor != null && target == null && editor.editorKind == EditorKind.DIFF)
+            e.presentation.description = "Comment on the right side of the diff (the current version)"
+    }
+
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val editor = e.getData(CommonDataKeys.EDITOR) ?: return
+        val vfile = commentableFile(editor) ?: return
+        val inDiff = editor.editorKind == EditorKind.DIFF
+        val doc = editor.document
+        val sel = editor.selectionModel
+        val startLine = doc.getLineNumber(if (sel.hasSelection()) sel.selectionStart else editor.caretModel.offset)
+        var endLine = doc.getLineNumber(if (sel.hasSelection()) sel.selectionEnd else editor.caretModel.offset)
+        // A selection that ends at column 0 of the next line doesn't really include that line.
+        if (sel.hasSelection() && endLine > startLine && doc.getLineStartOffset(endLine) == sel.selectionEnd) endLine--
+        val code = doc.getText(com.intellij.openapi.util.TextRange(doc.getLineStartOffset(startLine), doc.getLineEndOffset(endLine)))
+
+        val label = if (startLine == endLine) "line ${startLine + 1}" else "lines ${startLine + 1}-${endLine + 1}"
+        val text = if (reference) Messages.showMultilineInputDialog(project,
+            "Reference on ${vfile.name}, $label. The AI gets this code as context, it won't reply to it.\n" +
+                "Optional note (why it matters, e.g. \"same pattern as here\"):",
+            "Add Reference", "", null, null)?.trim() ?: return
+        else Messages.showMultilineInputDialog(project,
+            "Your comment on ${vfile.name}, $label.\nEnd with ? for a question, ! to ask for a change.",
+            "Add Review Comment", "", null, null)?.trim()
+        if (!reference && text.isNullOrEmpty()) return
+
+        val thread = ReviewThread(file = relativePath(project, vfile), startLine = startLine + 1, endLine = endLine + 1, code = code,
+            status = if (reference) Status.REFERENCE else Status.WAITING)
+        thread.messages.add(if (reference) Message("Lin", text.orEmpty().ifEmpty { "(reference)" }, kind = AuthorKind.ME, type = MsgType.REFERENCE)
+            else Message("Lin", text!!, kind = AuthorKind.ME, type = intentOf(text)))
+        val firstInFile = ReviewStore.get(project).threadsFor(thread.file).isEmpty()
+        thread.changeId = ChangeContext.get(project).head?.changeId
+        ReviewStore.get(project).add(thread)
+        ChangeContext.get(project).assign(listOf(thread))   // the exact commit, by git blame
+        // First comment in this file: reopen it side by side so the comment shows next to the code.
+        // Not from a diff: you are reviewing the change there, so stay in the diff (the gutter shows the thread).
+        if (firstInFile && !inDiff) SideBySide.open(project, thread.file, thread.startLine)
+    }
+}
+
+/** Send every ⚪ thread to Claude in one run. Replies land as 🟣 (explained) or 🟠 (proposed change). */
+class SubmitAction : AnAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+
+    override fun update(e: AnActionEvent) {
+        val p = e.project
+        e.presentation.isEnabled = p != null && ReviewStore.get(p).threads.any { (it.status == Status.WAITING && !it.busy) || it.queued != null }
+    }
+
+    override fun actionPerformed(e: AnActionEvent) { submit(e.project ?: return) }
+
+    companion object {
+        fun submit(project: Project) {
+            val store = ReviewStore.get(project)
+            val base = project.basePath ?: return
+            FileDocumentManager.getInstance().saveAllDocuments()
+            // Your choices on the cards first (Acknowledge, Approve the patch, Looks good): they need no AI.
+            val done = applyQueued(project)
+            // Re-anchor first, so Claude gets the right lines and the 💤 marks are fresh.
+            store.threads.filter { it.status == Status.WAITING || it.status == Status.REFERENCE }.map { it.file }.distinct().forEach { CodeEdits.resync(project, it) }
+            val todo = store.threads.filter { it.status == Status.WAITING && !it.busy }
+            if (todo.isEmpty()) { notify(project, if (done > 0) "Done: $done choice(s) applied." else "Nothing is waiting for the AI."); return }
+            store.updateAll { list -> list.filter { t -> todo.any { it.id == t.id } }.forEach { it.busy = true; it.lastError = null } }
+
+            if (done > 0) notify(project, "$done choice(s) applied. Claude is now reading ${todo.size} comment(s)…")
+            object : Task.Backgroundable(project, "Claude is reading ${todo.size} comment(s)…", true) {
+                override fun run(indicator: ProgressIndicator) {
+                    val prompt = ClaudeRunner.promptForThreads(todo, store.threads.filter { it.status == Status.REFERENCE })
+                    val result = try {
+                        ClaudeRunner.run(base, prompt, store.claudeSession, indicator)
+                    } catch (first: Exception) {
+                        // An old session may be gone: try once more as a fresh conversation.
+                        if (store.claudeSession == null || indicator.isCanceled) throw first
+                        store.claudeSession = null
+                        ClaudeRunner.run(base, prompt, null, indicator)
+                    }
+                    result.sessionId?.let { store.claudeSession = it }
+                    store.updateAll { list ->
+                        for (t in list.filter { th -> todo.any { it.id == th.id } }) {
+                            t.busy = false
+                            val r = result.replies[t.id]
+                            if (r == null) { t.lastError = "Claude didn't answer this one. Submit again."; continue }
+                            t.messages += Message("Claude", r.html, kind = AuthorKind.AI, type = if (r.propose) MsgType.PROPOSAL else MsgType.REPLY)
+                            t.needsChoice = r.needsChoice; t.disagrees = r.disagrees
+                            t.decision = r.decision
+                            t.options = if (r.propose) emptyList() else r.options
+                            t.worthNoting = t.worthNoting || r.worthNoting
+                            if (r.propose) {
+                                t.proposal = Proposal(org.jsoup.Jsoup.parse(r.html).text().take(200), r.edits)
+                                t.status = Status.PROPOSED
+                            } else t.status = Status.EXPLAINED
+                        }
+                    }
+                    // "Approve" was already clicked: apply the patch now (→ 🟢 + Claude's [DONE]).
+                    val agreed = todo.filter { it.autoApply }.map { it.id }
+                    store.updateAll { list -> list.filter { it.id in agreed }.forEach { it.autoApply = false } }
+                    ApplicationManager.getApplication().invokeLater {
+                        if (project.isDisposed) return@invokeLater
+                        for (id in agreed) store.find(id)?.takeIf { it.status == Status.PROPOSED }?.let { Proposals.approve(project, it) }
+                    }
+                    val missed = todo.count { it.id !in result.replies }
+                    val proposed = result.replies.values.count { it.propose }
+                    notify(project, "Claude answered ${todo.size - missed} comment(s)" +
+                        (if (proposed > 0) ", $proposed with a change to approve" else "") +
+                        (if (missed > 0) ". Missed $missed, Submit again." else "."))
+                }
+
+                override fun onThrowable(error: Throwable) {
+                    store.updateAll { list -> list.filter { it.busy }.forEach { it.busy = false; it.lastError = error.message } }
+                    notify(project, "Claude failed: ${error.message}", NotificationType.ERROR)
+                }
+
+                override fun onCancel() {
+                    store.updateAll { list -> list.filter { it.busy }.forEach { it.busy = false } }
+                }
+            }.queue()
+        }
+    }
+}
+
+/** Paste Gerrit comments (JSON) or another AI's review lines. */
+class ImportAction : AnAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        ImportDialog(project).show()
+    }
+}
+
+/** Builds the prompt for another AI's review and copies it. */
+class ReviewPromptAction : AnAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        object : Task.Backgroundable(project, "Building the review prompt…", true) {
+            override fun run(indicator: ProgressIndicator) {
+                val text = ReviewPrompt.build(project)
+                ApplicationManager.getApplication().invokeLater {
+                    CopyPasteManager.getInstance().setContents(StringSelection(text))
+                    notify(project, "Review prompt copied (${text.length / 1000}k characters). Paste it into the other AI, " +
+                        "then bring its answer back with Import Comments.")
+                }
+            }
+        }.queue()
+    }
+}
+
+/** Deletes every `[DONE]` / `[ACK]` block: current file or whole project, one Ctrl+Z to undo. */
+class CleanupAction : AnAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.BGT
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val current = e.getData(CommonDataKeys.VIRTUAL_FILE) ?: FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+        val options = if (current != null) arrayOf("Current File", "Whole Project", "Cancel") else arrayOf("Whole Project", "Cancel")
+        val pick = Messages.showDialog(project,
+            "Delete every [DONE] / [ACK] comment block (with its continuation lines).\n" +
+                "Normal comments are not touched. One Ctrl+Z brings everything back.",
+            "Clean Up Decisions", options, 0, Messages.getQuestionIcon())
+        val choice = options.getOrNull(pick) ?: return
+        if (choice == "Cancel") return
+        if (choice == "Current File") { done(project, CodeEdits.cleanup(project, listOf(current!!)), 1); return }
+        object : Task.Backgroundable(project, "Looking for [DONE] / [ACK]…", true) {
+            override fun run(indicator: ProgressIndicator) {
+                val files = CodeEdits.filesWithMarkers(project)
+                ApplicationManager.getApplication().invokeLater {
+                    if (files.isEmpty()) { notify(project, "No [DONE] / [ACK] blocks in the project."); return@invokeLater }
+                    if (Messages.showYesNoDialog(project, "Found markers in ${files.size} file(s). Delete them?",
+                            "Clean Up Decisions", Messages.getQuestionIcon()) != Messages.YES) return@invokeLater
+                    done(project, CodeEdits.cleanup(project, files), files.size)
+                }
+            }
+        }.queue()
+    }
+
+    private fun done(project: Project, blocks: Int, files: Int) =
+        notify(project, if (blocks == 0) "No [DONE] / [ACK] blocks found." else "Deleted $blocks block(s) in $files file(s). Ctrl+Z to undo.")
+}
