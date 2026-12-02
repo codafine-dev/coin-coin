@@ -40,6 +40,32 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
         }
         // 🟢 → ⚫ right away: the code and the [DONE] are already written, nothing left for the AI.
         "resolve", "looksgood" -> resolve(project, listOf(t))
+        // 🟢 → ⚫: you saw the change, without approving it as yours. The code is already changed: nothing written.
+        "ackchange" -> if (t.status == Status.CHANGED) store.update(id) {
+            it.messages += Message("Lin", "[ACK] Seen.", kind = AuthorKind.ME, type = MsgType.ACK)
+            it.status = Status.RESOLVED; it.queued = null
+        }
+        // Any status → ⚫ now, nothing sent to the AI, nothing written in the code.
+        "close" -> store.update(id) {
+            it.status = Status.RESOLVED; it.queued = null; it.busy = false
+            if (it.autoApply) { it.autoApply = false; if (it.messages.lastOrNull()?.type == MsgType.APPROVE) it.messages.removeAt(it.messages.size - 1) }
+        }
+        // 🟢 stays 🟢: you agree with the change Claude made, it is kept. Not finished: "Resolved" closes it.
+        // The change is already in the file: its Before / After comes from git (not committed yet, or the last commit).
+        "agree" -> if (t.status == Status.CHANGED && !ThreadHtml.approvedChange(t)) {
+            val base = project.basePath
+            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+                val diff = base?.let { BeforeAfter.html(t.file, BeforeAfter.fromGit(it, t.file, t.startLine, t.endLine)) }.orEmpty()
+                store.update(id) {
+                    it.messages += Message("Lin", "Approved: I agree with this change.", kind = AuthorKind.ME, type = MsgType.APPROVE)
+                    if (diff.isNotEmpty()) {
+                        val ai = it.messages.lastOrNull { m -> m.authorKind == AuthorKind.AI }?.displayName ?: aiName()
+                        it.messages += Message(ai, "<p>The change you approved:</p>$diff", kind = AuthorKind.AI, type = MsgType.CHANGE)
+                    }
+                    it.queued = null
+                }
+            }
+        }
         "unqueue" -> store.update(id) { it.queued = null; if (it.autoApply && it.status == Status.WAITING) undoFix(it) }
         "preview" -> Proposals.preview(project, t)
         "approve" -> store.update(id) { it.queued = Queued.APPROVE }
@@ -51,7 +77,9 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
         "history" -> Proposals.history(project, t)
         "reopen" -> store.update(id) { it.status = Status.EXPLAINED }
         "star" -> store.update(id) { it.worthNoting = !it.worthNoting; if (!it.worthNoting) it.noted = false }
-        "delete" -> store.remove(id)
+        "delete" -> if (com.intellij.openapi.ui.Messages.showYesNoDialog(project,
+                "Delete this comment thread and all its messages? (Resolved keeps it; delete removes it.)",
+                "Delete Thread", null) == com.intellij.openapi.ui.Messages.YES) store.remove(id)
         else -> return false
     }
     return true

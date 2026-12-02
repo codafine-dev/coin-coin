@@ -172,10 +172,22 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     private val submit = JButton().apply {
         addActionListener { ApplicationManager.getApplication().invokeLater { if (!project.isDisposed) SubmitAction.submit(project) } }
     }
+    private val pull = JButton("Pull", com.intellij.icons.AllIcons.Actions.CheckOut).apply {
+        toolTipText = "Take the project's new commits from the remote (your comments and the remote ones are merged)"
+        addActionListener { ApplicationManager.getApplication().invokeLater { if (!project.isDisposed) PullAction.pull(project) } }
+    }
+    private val push = JButton("Commit & Push", com.intellij.icons.AllIcons.Vcs.Push).apply {
+        toolTipText = "Commit everything, merge the comments of your other computers, push"
+        addActionListener { ApplicationManager.getApplication().invokeLater { if (!project.isDisposed) SyncAction.askAndSync(project) } }
+    }
     private val bar = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
         border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(com.intellij.ui.JBColor.border()), JBUI.Borders.empty(4, 8))
         add(status, BorderLayout.CENTER)
-        add(submit, BorderLayout.EAST)
+        // Pull · Commit & Push · Submit: the git buttons too, so the preview is enough to work on a deck.
+        add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(6), 0)).apply {
+            isOpaque = false
+            add(pull); add(push); add(submit)
+        }, BorderLayout.EAST)
     }
     private var lastCount = -1
     /** Folded / unfolded blocks inside the hover cards ("fold:" links). */
@@ -219,7 +231,9 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         val busy = all.count { it.busy }
         val added = lastCount >= 0 && waiting > lastCount
         lastCount = waiting
-        status.text = when {
+        val onPage = file?.takeIf { it.isValid }?.let { pageThreads(it).size } ?: 0
+        val pagePrefix = if (onPage > 0) "$onPage comment(s) on this page · " else ""
+        status.text = pagePrefix + when {
             busy > 0 -> "${aiName()} is reading $busy comment(s)…"
             waiting + queued == 0 -> "Select text, then click the buddy to comment."
             else -> (if (added) "✓ Comment added. " else "") +
@@ -232,6 +246,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     fun show(vf: VirtualFile) {
         if (vf != file) scrollY = 0
         file = vf
+        updateBar()
         if (empty.parent != null) { remove(empty); add(browser.component, BorderLayout.CENTER); revalidate() }
         render()
     }
@@ -256,10 +271,20 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         browser.loadHTML(doc.outerHtml(), vf.url)
     }
 
+    /**
+     * Every thread on this page, whatever commit it belongs to: the page is what you look at, so its comments
+     * must all be there (the commit filter of the Coin-coin window doesn't apply here). Resolved ones are left out.
+     */
+    private fun pageThreads(vf: VirtualFile): List<ReviewThread> {
+        val rel = relativePath(project, vf)
+        return ReviewStore.get(project).allThreads.filter { it.file == rel && it.startLine > 0 && it.status != Status.RESOLVED }
+    }
+
     private fun threadsData(vf: VirtualFile) =
-        ReviewStore.get(project).threadsFor(relativePath(project, vf)).filter { it.startLine > 0 }.map { t ->
-            mapOf("id" to t.id, "l" to t.startLine, "e" to t.endLine, "s" to t.status.name,
+        pageThreads(vf).map { t ->
+            mapOf("id" to t.id, "l" to t.startLine, "e" to t.endLine, "s" to highlightKey(t.status),
                 "c" to "#" + ColorUtil.toHex(StatusStyle.color(t.status)), "q" to (t.quote ?: ""),
+                "h" to "#" + ColorUtil.toHex(highlightColor(t.status)),
                 // The same card as in the Coin-coin window (messages + reply / Approve / Acknowledge / star / delete).
                 "html" to ThreadHtml.render(project, t, expanded, compact = true))
         }
@@ -277,11 +302,25 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         cef.executeJavaScript("window.__ccSet && window.__ccSet(" + gson.toJson(threadsData(vf)) + ");", cef.url, 0)
     }
 
-    private fun statusCss() = Status.entries.joinToString("\n") { s ->
-        val hex = ColorUtil.toHex(StatusStyle.color(s))
-        // ⚪ is light gray: at the usual strength it vanishes on a white page, so it gets more.
-        val alpha = if (s == Status.WAITING) "80" else "55"
-        "::highlight(cc-${s.name}) { background-color: #${hex}$alpha; text-decoration: underline 2px #${hex}; }"
+    /**
+     * The highlight on the commented text says only one thing: gray = waiting for the AI, purple = answered
+     * (explained, change proposed or made). The dot next to it keeps the exact status color.
+     */
+    private fun highlightKey(s: Status) = when (s) {
+        Status.WAITING -> "WAITING"
+        Status.REFERENCE -> "REFERENCE"
+        else -> "ANSWERED"
+    }
+
+    private fun highlightColor(s: Status) = when (highlightKey(s)) {
+        "WAITING" -> java.awt.Color(0x8A, 0x8A, 0x8A)
+        "REFERENCE" -> StatusStyle.color(Status.REFERENCE)
+        else -> java.awt.Color(0x93, 0x33, 0xEA)
+    }
+
+    private fun statusCss() = listOf(Status.WAITING, Status.REFERENCE, Status.EXPLAINED).joinToString("\n") { s ->
+        val hex = ColorUtil.toHex(highlightColor(s))
+        "::highlight(cc-${highlightKey(s)}) { background-color: #${hex}40; text-decoration: underline 2px #${hex}; }"
     }
 
     /** Messages from the page: {type: comment | jump | scroll}. Runs on a CEF thread. */
@@ -289,6 +328,9 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         val o = runCatching { JsonParser.parseString(payload).asJsonObject }.getOrNull() ?: return
         when (o.get("type")?.asString) {
             "scroll" -> scrollY = o.get("y")?.asInt ?: 0
+            // The card was shown, moved or hidden: repaint the whole panel. In PyCharm the page is drawn off-screen
+            // and copied by pieces; a piece repainted under the card (the highlights) could come back without it.
+            "repaint" -> ApplicationManager.getApplication().invokeLater { browser.component.repaint() }
             "comment" -> ApplicationManager.getApplication().invokeLater {
                 val vf = file ?: return@invokeLater
                 val doc = FileDocumentManager.getInstance().getDocument(vf) ?: return@invokeLater
@@ -319,7 +361,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     override fun dispose() {}
 
     companion object {
-        private val CSS = """
+        internal val CSS = """
             #cc-btn { position: absolute; display: none; z-index: 2147483647; padding: 3px 9px; border-radius: 12px;
               background: #222; color: #fff; font: 13px system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
             #cc-btn.cc-img { background: none; padding: 0; box-shadow: none; border-radius: 0; }
@@ -330,7 +372,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         """.trimIndent()
 
         /** Selection → 🦆 button (or C, or Ctrl+Alt+Shift+C), highlights and dots, scroll kept across reloads. */
-        private val JS = """
+        internal val JS = """
 (function () {
   var CC = window.__cc || { threads: [] };
   function block(n) { while (n && n.nodeType !== 1) n = n.parentNode; return n ? n.closest('[data-cc-l]') : null; }
@@ -415,7 +457,8 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
   // ---- hover card: the conversation + its buttons, same as in the Coin-coin window.
   // In a shadow root, so the page's own CSS (tables, links…) doesn't change it.
   var card = document.createElement('cc-card');
-  card.style.cssText = 'position:absolute;display:none;z-index:2147483647;';
+  // Its own layer (will-change), so repainting the highlights under it can't paint over it.
+  card.style.cssText = 'position:absolute;display:none;z-index:2147483647;will-change:transform;';
   var shadow = card.attachShadow({ mode: 'open' });
   shadow.innerHTML = '<style>' +
     '.box{box-sizing:border-box;width:460px;max-width:calc(100vw - 16px);max-height:60vh;overflow:auto;padding:6px;' +
@@ -423,32 +466,57 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     'font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:' + (CC.cardBg || '#f7f8fa') + ';color:' + (CC.cardFg || '#1f2328') + '}' +
     'a{text-decoration:none;cursor:pointer}a:hover{text-decoration:underline}' +
     'pre{white-space:pre-wrap;overflow-wrap:anywhere}img{max-width:100%}p{margin:.3em 0}' +
+    // The buttons (✔ Approve, reply…) stay in sight at the bottom of a long conversation.
+    '.cc-actions{position:sticky;bottom:-6px;padding:6px 0 4px;background:' + (CC.cardBg || '#f7f8fa') + ';border-top:1px solid rgba(128,128,128,.25)}' +
+    '.x{position:sticky;top:-6px;float:right;margin:-6px -6px 0 0;width:22px;height:22px;line-height:22px;text-align:center;' +
+    'border-radius:0 8px 0 6px;cursor:pointer;font-size:15px;opacity:.6;background:' + (CC.cardBg || '#f7f8fa') + ';z-index:1}.x:hover{opacity:1}' +
     '</style><div class="box"></div>';
   var box = shadow.querySelector('.box');
+  var closeX = '<div class="x" title="Close this card">✕</div>';
   document.body.appendChild(card);
   var cardId = null, hideTimer = 0, hits = [];
+  var closedId = null;   // closed with ✕: stays closed until the mouse leaves that text
 
+  // Repaint everything: a see-through layer over the whole page changes, so the page is drawn again in one piece,
+  // and the plugin repaints the panel. Against pieces of an old frame (without the card) left on screen in PyCharm.
+  var veil = document.createElement('div');
+  veil.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;pointer-events:none;z-index:2147483645;background:rgba(0,0,0,0)';
+  document.body.appendChild(veil);
+  var flip = false, repaintTimer = 0;
+  function repaintAll() {
+    clearTimeout(repaintTimer);
+    function once() { flip = !flip; veil.style.background = flip ? 'rgba(0,0,0,0.004)' : 'rgba(0,0,0,0)'; __ccSend({ type: 'repaint' }); }
+    requestAnimationFrame(function () { requestAnimationFrame(once); });
+    repaintTimer = setTimeout(once, 250);
+  }
   function threadById(id) { for (var i = 0; i < CC.threads.length; i++) if (CC.threads[i].id === id) return CC.threads[i]; return null; }
   function showCard(t, rect) {
     clearTimeout(hideTimer);
     if (cardId === t.id && card.style.display === 'block') return;
     cardId = t.id;
-    box.innerHTML = t.html || '';
+    box.innerHTML = closeX + (t.html || '');
     box.scrollTop = 0;
     card.style.display = 'block';
+    // Keep the whole card inside the panel, with a margin: the slide pages can't scroll (overflow: hidden),
+    // so a card running past the bottom would be cut off. Below or above, whichever has more room;
+    // if it's still too tall, it scrolls inside.
+    var M = 16, below = window.innerHeight - rect.bottom - 6 - M, above = rect.top - 6 - M;
+    box.style.maxHeight = Math.max(120, Math.min(window.innerHeight * 0.6, Math.max(below, above))) + 'px';
     var w = card.offsetWidth, h = card.offsetHeight;
-    var left = Math.max(8, Math.min(rect.left, window.innerWidth - w - 8));
-    var top = rect.bottom + 6;
-    if (top + h > window.innerHeight - 8 && rect.top - h - 6 > 8) top = rect.top - h - 6;   // no room below → above
+    var left = Math.max(M, Math.min(rect.left, window.innerWidth - w - M));
+    var top = (h <= below || below >= above) ? rect.bottom + 6 : rect.top - h - 6;
+    top = Math.max(M, Math.min(top, window.innerHeight - h - M));
     card.style.left = (left + window.scrollX) + 'px';
     card.style.top = (top + window.scrollY) + 'px';
+    repaintAll();
   }
-  function hideCard() { card.style.display = 'none'; cardId = null; }
+  function hideCard() { if (card.style.display !== 'none') repaintAll(); card.style.display = 'none'; cardId = null; }
   function hideSoon() { clearTimeout(hideTimer); hideTimer = setTimeout(hideCard, 350); }
   card.addEventListener('mouseenter', function () { clearTimeout(hideTimer); });
   card.addEventListener('mouseleave', hideSoon);
   // Links in the card → the plugin (reply, ✔ Approve, Acknowledge, ⭐ star, delete…)
   shadow.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('.x')) { e.preventDefault(); e.stopPropagation(); closedId = cardId; hideCard(); return; }
     var a = e.target.closest && e.target.closest('a[href]');
     if (!a) return;
     e.preventDefault(); e.stopPropagation();
@@ -472,10 +540,12 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         for (var j = 0; j < rs.length; j++) {
           var r = rs[j];
           if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) {
-            showCard(hits[i].t, r); return;
+            if (hits[i].t.id !== closedId) showCard(hits[i].t, r);
+            return;
           }
         }
       }
+      closedId = null;
       if (cardId) hideSoon();
     });
   });
@@ -507,7 +577,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         if (!range && targets.length > 1) range = findText(targets[0].parentElement || document.body, t.q);
       }
       if (range) { (marks[t.s] = marks[t.s] || []).push(range); hits.push({ range: range, t: t }); }
-      else targets.forEach(function (el) { el.classList.add('cc-block'); el.style.setProperty('--cc', t.c); hits.push({ el: el, t: t }); });
+      else targets.forEach(function (el) { el.classList.add('cc-block'); el.style.setProperty('--cc', t.h || t.c); hits.push({ el: el, t: t }); });
 
       var r = (range || targets[0]).getBoundingClientRect();
       var top = Math.round(r.top + window.scrollY);
@@ -526,6 +596,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
       CSS.highlights.clear();
       Object.keys(marks).forEach(function (s) { CSS.highlights.set('cc-' + s, new Highlight(...marks[s])); });
     }
+    if (card.style.display === 'block') repaintAll();
   }
   draw();
   window.__ccSet = function (threads) {
@@ -534,12 +605,15 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     // Card open on a thread that changed (folded a block, Claude answered…) → refresh it in place.
     if (cardId) {
       var t = threadById(cardId);
-      if (!t) hideCard(); else { var top = box.scrollTop; box.innerHTML = t.html || ''; box.scrollTop = top; }
+      if (!t) hideCard(); else { var top = box.scrollTop; box.innerHTML = closeX + (t.html || ''); box.scrollTop = top; repaintAll(); }
     }
   };   // called by the plugin when threads change
   if (CC.scroll) window.scrollTo(0, CC.scroll);
   window.addEventListener('load', function () { draw(); if (CC.scroll) window.scrollTo(0, CC.scroll); });
   window.addEventListener('resize', draw);
+  // Slides animate in (cards slide up): place the dots again once the movement is over.
+  var animTimer = 0;
+  document.addEventListener('animationend', function () { clearTimeout(animTimer); animTimer = setTimeout(draw, 50); });
 })();
 """.trimIndent()
     }

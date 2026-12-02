@@ -93,7 +93,17 @@ Writing the reply:
             listOf("$home\\.local\\bin\\claude.exe", "$home\\AppData\\Roaming\\npm\\claude.cmd")
         else
             listOf("$home/.local/bin/claude", "/usr/local/bin/claude", "/opt/homebrew/bin/claude", "$home/.npm-global/bin/claude")
-        return candidates.firstOrNull { File(it).canExecute() } ?: "claude"
+        candidates.firstOrNull { File(it).canExecute() }?.let { return it }
+        // On PATH? (PyCharm started from the Dock has a short PATH, hence the list above.)
+        System.getenv("PATH")?.split(File.pathSeparatorChar)?.map { File(it, if (SystemInfo.isWindows) "claude.exe" else "claude") }
+            ?.firstOrNull { it.canExecute() }?.let { return it.path }
+        // Last resort: the copy inside the Claude desktop app (newest version). It needs its own login: `claude` then /login.
+        if (SystemInfo.isMac) File("$home/Library/Application Support/Claude/claude-code").listFiles()
+            ?.flatMap { v -> v.listFiles()?.toList().orEmpty() }
+            ?.map { File(it, "claude.app/Contents/MacOS/claude") }?.filter { it.canExecute() }
+            ?.maxByOrNull { it.lastModified() }?.let { return it.path }
+        throw IllegalStateException("Claude Code (the claude command) is not installed on this computer. " +
+            "Install it in a terminal with: curl -fsSL https://claude.ai/install.sh | bash — then run claude once to log in, and Submit again.")
     }
 
     fun promptForThreads(threads: List<ReviewThread>, references: List<ReviewThread> = emptyList()): String = buildString {

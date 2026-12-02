@@ -9,6 +9,14 @@ import com.intellij.util.ui.UIUtil
  * STATUS color = the stripe on the left and the status label. AUTHOR color = the dot and name of each message.
  */
 object ThreadHtml {
+    /** A 🟢 thread you already approved: your last message is the approval. */
+    fun approvedChange(t: ReviewThread): Boolean {
+        if (t.status != Status.CHANGED) return false
+        val i = t.messages.indexOfLast { it.authorKind == AuthorKind.ME }
+        // Your last word is the approval, and after it only the Before / After the plugin added.
+        return i >= 0 && t.messages[i].type == MsgType.APPROVE && t.messages.drop(i + 1).all { it.type == MsgType.CHANGE }
+    }
+
     /** Extra space between lines of text (Swing ignores CSS line-height). */
     const val LINE_SPACING = 0.6f
 
@@ -146,14 +154,22 @@ object ThreadHtml {
                         items += strong("ack", "Acknowledge")
                     }
                     Status.PROPOSED -> { items += strong("approve", "✔ Approve"); items += a("preview", "Preview change"); items += a("reject", "✗ Reject…") }
-                    Status.CHANGED -> { items += strong("resolve", "✔ Resolved"); items += a("history", "History for selection") }
+                    // Approve = "I agree with the change, keep it". It does NOT close the thread: Resolved does.
+                    Status.CHANGED -> {
+                        if (approvedChange(t)) items += "<span style='color:$statusHex'><b>✔ approved</b></span>"
+                        else items += strong("agree", "✔ Approve")
+                        items += strong("ackchange", "Acknowledge"); items += a("history", "History for selection")
+                    }
                     Status.RESOLVED -> items += a("reopen", "reopen")
                     Status.REFERENCE -> {}
                 }
                 items.add(0, a("reply", if (t.status == Status.REFERENCE) "ask about it" else "reply"))
+                // Three different things: Approve (agree with the change, apply it) · Resolved (finished, nothing
+                // left to do; reopen brings it back) · delete (the thread is gone).
+                if (t.status != Status.RESOLVED) items += strong("close", "■ Resolved")
                 items += a("star", if (t.worthNoting) "☆ unstar" else "⭐ star")
-                items += a("delete", "delete")
-                append("<div style='margin-top:10px'>").append(items.joinToString(" &nbsp;·&nbsp; ")).append("</div>")
+                items += a("delete", "🗑 delete")
+                append("<div class='cc-actions' style='margin-top:10px'>").append(items.joinToString(" &nbsp;·&nbsp; ")).append("</div>")
             }
             append("</td></tr></table>")
         }

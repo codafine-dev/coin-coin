@@ -124,7 +124,9 @@ object Proposals {
             "<a href=\"goto:${r.rel}:${r.l1}\">${ReplyRenderer.esc(r.rel)}:$lines</a>"
         }.ifEmpty { ReplyRenderer.esc(files) }
         ReviewStore.get(project).update(t.id) {
-            it.messages += Message(lastAi(it), "<p>Applied ${p.edits.size} edit${if (p.edits.size > 1) "s" else ""}: $links</p>",
+            // Before / After of each edit, so you see what you agreed to once it is applied.
+            val diff = p.edits.joinToString("") { e -> BeforeAfter.html(e.file, listOf(e.oldString to e.newString)) }
+            it.messages += Message(lastAi(it), "<p>Applied ${p.edits.size} edit${if (p.edits.size > 1) "s" else ""}: $links</p>$diff",
                 kind = AuthorKind.AI, type = MsgType.CHANGE)
             it.messages += Message(lastAi(it), "[DONE] 决定：$decision", kind = AuthorKind.AI, type = MsgType.DONE,
                 at = doneAt?.let { (rel, line) -> "$rel:$line" })

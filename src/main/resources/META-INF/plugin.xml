@@ -6,7 +6,8 @@
     Gerrit-style review comments inside PyCharm, answered by Claude Code.<br>
     Select lines, add a comment, press <b>Submit</b>. Claude reads the repo and replies under
     each comment, with clickable file:line links and code snippets.<br>
-    Comments are saved in <code>.suisuinian/threads.json</code> at the project root.
+    Comments are saved in <code>.suisuinian/threads.json</code> at the project root.<br>
+    <b>Commit &amp; Push</b> commits your work and merges the comments of your other computers.
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
@@ -53,6 +54,16 @@
             <add-to-group group-id="EditorPopupMenu" relative-to-action="SuiSuiNian.AddComment" anchor="after"/>
             <add-to-group group-id="MainToolbarRight" anchor="first"/>
         </action>
+        <action id="SuiSuiNian.Sync" class="fr.codafine.suisuinian.SyncAction"
+                text="Commit &amp; Push" description="Commit everything, merge the comments of your other computers, push"
+                icon="AllIcons.Vcs.Push">
+            <add-to-group group-id="MainToolbarRight" relative-to-action="SuiSuiNian.Submit" anchor="after"/>
+        </action>
+        <action id="SuiSuiNian.Pull" class="fr.codafine.suisuinian.PullAction"
+                text="Pull" description="Take the project's new commits from the remote; comments are merged, uncommitted work is kept"
+                icon="AllIcons.Actions.CheckOut">
+            <add-to-group group-id="MainToolbarRight" relative-to-action="SuiSuiNian.Submit" anchor="after"/>
+        </action>
         <action id="SuiSuiNian.Import" class="fr.codafine.suisuinian.ImportAction"
                 text="Import Comments…" description="Paste Gerrit comments (JSON) or another AI's review lines"
                 icon="AllIcons.ToolbarDecorator.Import"/>
@@ -67,6 +78,8 @@
                 icon="AllIcons.Nodes.Favorite"/>
         <group id="SuiSuiNian.ToolsMenu" text="Coin-coin" popup="true">
             <reference ref="SuiSuiNian.Submit"/>
+            <reference ref="SuiSuiNian.Pull"/>
+            <reference ref="SuiSuiNian.Sync"/>
             <reference ref="SuiSuiNian.Import"/>
             <reference ref="SuiSuiNian.ReviewPrompt"/>
             <reference ref="SuiSuiNian.Cleanup"/>

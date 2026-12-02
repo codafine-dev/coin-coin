@@ -84,7 +84,7 @@ data class ReviewThread(
     var changeId: String? = null,       // Gerrit Change-Id of the commit it belongs to (survives rebase/amend)
 )
 
-private data class StoreFile(
+internal data class StoreFile(
     var threads: MutableList<ReviewThread> = mutableListOf(),
     var claudeSession: String? = null,
 )
@@ -95,20 +95,37 @@ fun interface ReviewListener { fun changed() }
 
 /** Keeps the threads in `.suisuinian/threads.json`, so Claude (or git) can see them too. */
 @Service(Service.Level.PROJECT)
-class ReviewStore(private val project: Project) {
+class ReviewStore(private val project: Project) : ThreadsHolder {
     companion object {
         val TOPIC = Topic.create("SuiSuiNian threads", ReviewListener::class.java)
         fun get(project: Project): ReviewStore = project.getService(ReviewStore::class.java)
-    }
+        const val REL_PATH = ".suisuinian/threads.json"
+        internal val gson = GsonBuilder().setPrettyPrinting().create()
 
-    private val gson = GsonBuilder().setPrettyPrinting().create()
-    private val file get() = File(project.basePath ?: ".", ".suisuinian/threads.json")
+        /** Reads a threads.json text (from disk or from `git show`). Null = not readable (missing, conflict markers…). */
+        internal fun parse(json: String?): StoreFile? {
+            if (json.isNullOrBlank() || json.contains("\n<<<<<<< ") || json.startsWith("<<<<<<< ")) return null
+            return try {
+                val s = gson.fromJson(json, StoreFile::class.java) ?: return null
+                @Suppress("SENSELESS_COMPARISON")
+                if (s.threads == null) s.threads = mutableListOf()
+                @Suppress("SENSELESS_COMPARISON")
+                s.threads.forEach { if (it.status == null) it.status = Status.WAITING; it.busy = false }
+                s
+            } catch (_: Exception) { null }
+        }
+    }
+    private val file get() = File(project.basePath ?: ".", REL_PATH)
+    /** The text we last read or wrote: a change on disk that differs from it came from outside (git pull, the other computer…). */
+    @Volatile private var lastText: String? = null
+    /** While Commit & Push runs, git rewrites the file (rebase, conflicts): don't reload half-way. */
+    @Volatile var syncing = false
     private var data: StoreFile = load()
 
     /** Threads of the changes in the current branch (see [ChangeContext]). */
     val threads: List<ReviewThread> get() = allThreads.let { all -> val c = ChangeContext.get(project); all.filter(c::isVisible) }
     /** Every thread, all changes. */
-    val allThreads: List<ReviewThread> @Synchronized get() = data.threads.toList()
+    override val allThreads: List<ReviewThread> @Synchronized get() = data.threads.toList()
     /** Threads of other changes, hidden right now. */
     val hiddenCount: Int get() = allThreads.size - threads.size
     var claudeSession: String?
@@ -118,12 +135,35 @@ class ReviewStore(private val project: Project) {
     fun threadsFor(relPath: String): List<ReviewThread> = threads.filter { it.file == relPath }
     fun find(id: String): ReviewThread? = allThreads.find { it.id == id }
 
-    private fun load(): StoreFile = try {
-        val s = if (file.exists()) gson.fromJson(file.readText(), StoreFile::class.java) ?: StoreFile() else StoreFile()
-        @Suppress("SENSELESS_COMPARISON")
-        s.threads.forEach { if (it.status == null) it.status = Status.WAITING; it.busy = false }
-        s
-    } catch (_: Exception) { StoreFile() }
+    private fun load(): StoreFile {
+        val text = runCatching { if (file.exists()) file.readText() else null }.getOrNull()
+        lastText = text
+        return parse(text) ?: StoreFile()
+    }
+
+    /**
+     * threads.json changed on disk. If it isn't our own write, read it again (busy flags kept).
+     * An unreadable file (git conflict markers, half-written) is ignored: the threads in memory stay.
+     */
+    fun reloadIfChangedOnDisk() {
+        if (syncing) return
+        val text = runCatching { if (file.exists()) file.readText() else null }.getOrNull() ?: return
+        if (text == lastText) return
+        val fresh = parse(text) ?: return
+        synchronized(this) {
+            val busy = data.threads.filter { it.busy }.map { it.id }.toSet()
+            fresh.threads.forEach { if (it.id in busy) it.busy = true }
+            data = fresh
+            lastText = text
+        }
+        fire()
+    }
+
+    /** Puts a merged list in place of the current one (Commit & Push). */
+    override fun replaceAll(threads: List<ReviewThread>) = mutate { data.threads = threads.toMutableList() }
+
+    /** Writes the threads in memory to disk again (e.g. over a git conflict in threads.json). */
+    override fun rewrite() = synchronized(this) { write() }
 
     // Change under the lock, then tell listeners after the lock is released.
     private fun mutate(change: () -> Unit) {
@@ -131,7 +171,17 @@ class ReviewStore(private val project: Project) {
         fire()
     }
 
-    fun reload() { synchronized(this) { data = load() }; fire() }
+    /** Reads the file again. An unreadable file (git conflict markers…) leaves the threads in memory alone. */
+    fun reload() {
+        synchronized(this) {
+            val text = runCatching { if (file.exists()) file.readText() else null }.getOrNull()
+            val fresh = parse(text)
+            if (fresh == null && !text.isNullOrBlank()) return@synchronized
+            data = fresh ?: StoreFile()
+            lastText = text
+        }
+        fire()
+    }
     fun add(t: ReviewThread) = mutate { data.threads.add(t) }
     fun addAll(ts: List<ReviewThread>) = mutate { data.threads.addAll(ts) }
     fun update(id: String, change: (ReviewThread) -> Unit) = mutate { data.threads.find { it.id == id }?.let(change) }
@@ -141,7 +191,9 @@ class ReviewStore(private val project: Project) {
 
     private fun write() {
         file.parentFile.mkdirs()
-        file.writeText(gson.toJson(data))
+        val text = gson.toJson(data)
+        lastText = text
+        file.writeText(text)
     }
 
     /** Redraw every view (e.g. the branch changed). */

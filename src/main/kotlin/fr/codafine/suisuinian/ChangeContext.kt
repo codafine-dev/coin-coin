@@ -25,11 +25,17 @@ import com.intellij.openapi.wm.IdeFrame
  * branch (upstream..HEAD) or to every thread.
  *
  * A commit without a Change-Id is known by its hash. Outside git, everything is shown.
+ *
+ * Threads must not get lost between computers, so the commit isn't the only key: a thread whose commit is
+ * already shared (in HEAD's history below the branch: pushed, merged) is always shown, and so is a thread
+ * whose commit can't be found (rewritten by an amend/rebase, or not fetched yet). Only a thread whose commit
+ * is on another branch is hidden. See [shared].
  */
 @Service(Service.Level.PROJECT)
 class ChangeContext(private val project: Project) {
     companion object {
         fun get(project: Project): ChangeContext = project.getService(ChangeContext::class.java)
+        private val CHANGE_ID_ONLY = Regex("I[0-9a-f]{40}")
         private val CHANGE_ID = Regex("""(?m)^Change-Id:\s*(I[0-9a-f]{40})\s*$""")
     }
 
@@ -45,8 +51,12 @@ class ChangeContext(private val project: Project) {
 
     val head: Change? get() = chain.firstOrNull()
 
+    /** Changes of the threads that are always shown: already in HEAD's history (shared), or not found in git. */
+    @Volatile var shared: Set<String> = emptySet(); private set
+
     fun isVisible(t: ReviewThread): Boolean = when {
         scope == Scope.ALL || chain.isEmpty() -> true
+        t.changeId != null && t.changeId in shared -> true
         scope == Scope.COMMIT -> t.changeId == head?.changeId
         else -> t.changeId == null || chain.any { it.changeId == t.changeId }
     }
@@ -58,9 +68,12 @@ class ChangeContext(private val project: Project) {
         if (project.isDisposed) return@executeOnPooledThread
         val old = chain.firstOrNull()
         val fresh = readChain()
-        if (fresh == chain) return@executeOnPooledThread
+        val freshShared = readShared(fresh)
+        if (fresh == chain && freshShared == shared) return@executeOnPooledThread
+        val moved = fresh != chain
         chain = fresh
-        moveToNewCommit(old, fresh.firstOrNull())
+        shared = freshShared
+        if (moved) moveToNewCommit(old, fresh.firstOrNull())
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed) return@invokeLater
             ReviewStore.get(project).threads.map { it.file }.distinct().forEach { CodeEdits.resync(project, it) }
@@ -81,6 +94,27 @@ class ChangeContext(private val project: Project) {
             .map { it.id }.toSet()
         if (moved.isEmpty()) return
         ReviewStore.get(project).updateAll { list -> list.filter { it.id in moved }.forEach { it.changeId = new.changeId } }
+    }
+
+    /**
+     * Which changes of the stored threads stay visible whatever the scope (see the class comment).
+     * One or two git calls per change not in the branch; there are only a few. Runs on a pooled thread.
+     */
+    private fun readShared(chain: List<Change>): Set<String> {
+        if (chain.isEmpty()) return emptySet()
+        val inBranch = chain.map { it.changeId }.toSet()
+        val ids = ReviewStore.get(project).allThreads.mapNotNull { it.changeId }.distinct().filter { it !in inBranch }
+        return ids.filter { id ->
+            if (CHANGE_ID_ONLY.matches(id)) {
+                // Gerrit change: shared if a commit with this Change-Id is in HEAD's history; unknown → shown too.
+                val inHistory = git("log", "-n", "1", "--format=%H", "--fixed-strings", "--grep=Change-Id: $id", "HEAD")
+                inHistory == null || inHistory.isNotBlank() || git("log", "-n", "1", "--format=%H", "--all", "--fixed-strings", "--grep=Change-Id: $id").isNullOrBlank()
+            } else when (gitExit("merge-base", "--is-ancestor", id, "HEAD")) {
+                0 -> true                                                                 // pushed / merged: shared
+                1 -> git("branch", "-a", "--contains", id).isNullOrBlank()               // on no branch: rewritten → shown
+                else -> true                                                              // unknown commit → shown
+            }
+        }.toSet()
     }
 
     private fun blamedCommits(rel: String, start: Int, end: Int): List<String> {
@@ -132,6 +166,11 @@ class ChangeContext(private val project: Project) {
         }
     }
 
+    private fun gitExit(vararg args: String): Int = runCatching {
+        val base = project.basePath ?: return -1
+        ExecUtil.execAndGetOutput(GeneralCommandLine("git", *args).withWorkDirectory(base).withCharset(Charsets.UTF_8), 15_000).exitCode
+    }.getOrDefault(-1)
+
     private fun git(vararg args: String): String? = runCatching {
         val base = project.basePath ?: return null
         val out = ExecUtil.execAndGetOutput(GeneralCommandLine("git", *args).withWorkDirectory(base).withCharset(Charsets.UTF_8), 15_000)
@@ -147,6 +186,18 @@ class ChangeContextStartup : ProjectActivity {
 /** Checkout, rebase, amend, commit: git rewrites .git/HEAD or a ref → re-read the branch. */
 class GitHeadListener : BulkFileListener {
     override fun after(events: List<VFileEvent>) {
+        // threads.json changed on disk (git pull, a merge, the other computer's comments) → read it again.
+        if (events.any { it.path.endsWith("/" + ReviewStore.REL_PATH) }) {
+            ProjectManager.getInstance().openProjects.filter { !it.isDisposed }.forEach { p ->
+                if (events.any { e -> p.basePath != null && e.path == p.basePath + "/" + ReviewStore.REL_PATH }) {
+                    ApplicationManager.getApplication().executeOnPooledThread {
+                        if (p.isDisposed) return@executeOnPooledThread
+                        ReviewStore.get(p).reloadIfChangedOnDisk()
+                        ChangeContext.get(p).refreshAsync()
+                    }
+                }
+            }
+        }
         if (events.none { e -> e.path.contains("/.git/") && (e.path.endsWith("/HEAD") || e.path.contains("/.git/refs/")) }) return
         ProjectManager.getInstance().openProjects.forEach { if (!it.isDisposed) ChangeContext.get(it).refreshAsync() }
     }

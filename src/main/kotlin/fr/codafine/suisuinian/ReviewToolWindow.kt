@@ -58,6 +58,8 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
         val am = ActionManager.getInstance()
         val group = DefaultActionGroup().apply {
             add(am.getAction("SuiSuiNian.Submit"))
+            add(am.getAction("SuiSuiNian.Pull"))
+            add(am.getAction("SuiSuiNian.Sync"))
             addSeparator()
             add(am.getAction("SuiSuiNian.Import"))
             add(am.getAction("SuiSuiNian.ReviewPrompt"))
@@ -128,7 +130,7 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
                     else -> {}
                 }
                 val hidden = store.hiddenCount
-                if (hidden > 0) append("<br>$hidden thread(s) on other commits are hidden (saved, they come back with their commit).")
+                if (hidden > 0) append("<br>$hidden thread(s) on other commits of this branch or on other branches are hidden (saved, they come back with their commit).")
                 append("</div>")
             }
             val changed = threads.count { it.status == Status.CHANGED }

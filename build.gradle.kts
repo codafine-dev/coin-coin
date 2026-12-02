@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "fr.codafine"
-version = "0.3.0"
+version = "0.4.8"
 
 repositories {
     mavenCentral()
@@ -16,6 +16,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 java { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     intellijPlatform {
         local(providers.gradleProperty("localIde"))
         bundledPlugin("com.intellij.modules.jcef")
@@ -40,3 +41,5 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 tasks.named<org.jetbrains.intellij.platform.gradle.tasks.RunIdeTask>("runIde") {
     providers.gradleProperty("openProject").orNull?.let { args(it.split(" ")) }
 }
+
+tasks.test { listOf("dumpPreview", "dumpRoot", "dumpFile").forEach { k -> System.getProperty(k)?.let { systemProperty(k, it) } } }
