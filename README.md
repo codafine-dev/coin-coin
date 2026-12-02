@@ -11,7 +11,9 @@ while you keep reading.
 
 ## Use
 
-1. Select lines → right-click → **Add Review Comment…** (`Ctrl+Alt+Shift+C`).
+1. Select lines with the mouse → a picture pops up under the selection (the Coin-coin duck, or your own picture).
+   **Click it** = **Add Review Comment…**, **right-click it** = **Add Reference**. Typing, scrolling or clicking elsewhere hides it.
+   Right-click → **Add Review Comment…** and `Ctrl+Alt+Shift+C` still work.
    End with `?` for a question, `!` to ask for a change.
    This also works in the diff of the **Commit** tool window (`Alt+0`): right-click on the right side
    (the current version). The left side is the old version, so its line numbers don't match the file and the action is greyed out.
@@ -65,7 +67,7 @@ On an `.html` or `.md` file, press **Coin-coin Preview** (editor bar at the top 
 The page opens in a browser panel on the right. Relative CSS and images load as in a real browser, and the page
 reloads shortly after each save.
 
-- Select text in the page → a **🦆 Coin-coin** button appears under it (or press `Ctrl+Alt+Shift+C`).
+- Select text in the page → the same pop-up picture appears under it (or press `Ctrl+Alt+Shift+C`).
   The thread goes on the source lines of the blocks you selected (a paragraph, a list item, a table cell…), and keeps the selected text,
   so Claude knows which words you mean. The same text twice on the page is not a problem: each block knows its own lines.
 - Commented passages are highlighted in the status color, with a dot in the margin. A click on the dot jumps to the code
@@ -77,6 +79,12 @@ reloads shortly after each save.
 PyCharm's own Markdown preview belongs to the Markdown plugin, so comments only work in Coin-coin Preview.
 The preview needs PyCharm's built-in browser (JCEF). Without it, the rest of the plugin works the same.
 
+### Your own pop-up picture
+
+**Settings → Tools → Coin-coin → Picture**: pick a PNG, JPG or GIF (Woody today, Buzz tomorrow). You see it before you
+press Apply. **Size** sets its height; **Back to the duck** empties the field. Untick **Pop up when I select lines**
+to turn the pop-up off. The picture is used in the editor and in Coin-coin Preview.
+
 ### Give the AI another name
 
 Settings → Tools → **Coin-coin** → *AI name* (for example "Woody"). The name shows in threads, notifications and the
@@ -85,11 +93,18 @@ Submit button, on old threads too, and the AI is told it goes by that name. Clau
 ### Threads follow the commit (Gerrit Change-Id)
 A rebase or amend changes the commit hash, but not the `Change-Id: I…` line, and Gerrit uses that line to find the change.
 So each thread keeps the Change-Id of the commit that wrote its lines (`git blame`; lines not committed yet → HEAD's change).
-Only the threads of the changes in your branch (`upstream..HEAD`) are shown. Check out another change and they hide;
-come back, even after a rebase, and they're back, re-anchored by their code (💤 if the code really changed).
-The dock says which change you're on; **Show All Changes** shows the others too. No thread id goes in the
-commit message: the Change-Id already ties threads and commit together.
-Threads with no Change-Id (older ones, repos without Gerrit) always show.
+A commit without a Change-Id is known by its hash.
+
+**Only the threads of the commit you are on (HEAD) are shown.** Check out or rebase onto another commit → you see that
+commit's threads (often none). The others stay saved in `threads.json` and come back when you come back to their commit,
+even after it was rebased or amended (same Change-Id).
+- **New commit on top**: comments written before `git commit` move to the new commit when it wrote their lines, so they stay.
+- **Push**: nothing is lost. HEAD is still the current commit, even when it equals upstream.
+- The toolbar widens the view: **Show Whole Branch** (every commit in `upstream..HEAD`) or **Show All Commits** (every thread).
+
+The dock says which commit you're on and how many threads are hidden. It updates by itself on checkout, commit, amend
+and rebase, and when you come back to PyCharm from a terminal. **Reload** forces it. No thread id goes in the commit
+message: the Change-Id already ties threads and commit together.
 
 ### Finish and clean up
 - Claude writes the decisions (`# [DONE] 决定：…` on Approve, `# [ACK] 决定：…` when you click Agree). Longer ones continue on
@@ -126,7 +141,7 @@ Claude CLI is found at `~/.local/bin/claude` (or similar). Override with `SUISUI
 
 ```bash
 export JAVA_HOME=/snap/pycharm-community/current/jbr   # any JDK 21+ works
-./gradlew buildPlugin                                  # → build/distributions/coin-coin-0.2.0.zip
+./gradlew buildPlugin                                  # → build/distributions/coin-coin-0.3.0.zip
 ./gradlew runIde                                       # try it in a sandbox PyCharm
 ```
 

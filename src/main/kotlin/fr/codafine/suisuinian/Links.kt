@@ -1,7 +1,6 @@
 package fr.codafine.suisuinian
 
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.ui.Messages
 
 /** Links shared by the dock, the hover popup and the side panel. Returns true when handled. */
 fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
@@ -15,8 +14,8 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
         "open" -> SideBySide.open(project, t.file, maxOf(1, t.startLine))
         "reply" -> {
             // A follow-up always goes back to ⚪: the AI moves next.
-            val text = Messages.showMultilineInputDialog(project,
-                "Your reply (end with ! to ask for a change). It waits for Submit.", "Reply", "", null, null)?.trim()
+            val text = askText(project,
+                "Your reply (end with ! to ask for a change). It waits for Submit.", "Reply")?.trim()
             if (text.isNullOrEmpty()) return true
             // From 🟢: the [DONE] summary the AI wrote is no longer final, take it out of the code.
             if (t.status == Status.CHANGED || t.status == Status.EXPLAINED) CodeEdits.removeDecisionAbove(project, t)
@@ -45,8 +44,8 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
         "preview" -> Proposals.preview(project, t)
         "approve" -> store.update(id) { it.queued = Queued.APPROVE }
         "reject" -> {
-            val why = Messages.showMultilineInputDialog(project, "Why not? (optional — it becomes a discussion, 🟣)",
-                "Reject Proposal", "", null, null) ?: return true
+            val why = askText(project, "Why not? (optional — it becomes a discussion, 🟣)",
+                "Reject Proposal") ?: return true
             Proposals.reject(project, t, why.trim())
         }
         "history" -> Proposals.history(project, t)

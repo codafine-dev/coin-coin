@@ -68,17 +68,22 @@ abstract class AddOnSelectionAction(private val reference: Boolean) : AnAction()
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val editor = e.getData(CommonDataKeys.EDITOR) ?: return
-        val vfile = commentableFile(editor) ?: return
-        val inDiff = editor.editorKind == EditorKind.DIFF
-        val doc = editor.document
-        val sel = editor.selectionModel
-        val startLine = doc.getLineNumber(if (sel.hasSelection()) sel.selectionStart else editor.caretModel.offset)
-        var endLine = doc.getLineNumber(if (sel.hasSelection()) sel.selectionEnd else editor.caretModel.offset)
-        // A selection that ends at column 0 of the next line doesn't really include that line.
-        if (sel.hasSelection() && endLine > startLine && doc.getLineStartOffset(endLine) == sel.selectionEnd) endLine--
-        // Not from a diff: you are reviewing the change there, so stay in the diff (the gutter shows the thread).
-        addThread(project, vfile, doc, startLine, endLine, reference, openSideBySide = !inDiff)
+        commentOnSelection(project, editor, reference)
     }
+}
+
+/** Comment (or 📌 reference) on the selected lines of [editor], or on the caret line. Used by the menu and the buddy pop-up. */
+fun commentOnSelection(project: Project, editor: Editor, reference: Boolean) {
+    val vfile = commentableFile(editor) ?: return
+    val inDiff = editor.editorKind == EditorKind.DIFF
+    val doc = editor.document
+    val sel = editor.selectionModel
+    val startLine = doc.getLineNumber(if (sel.hasSelection()) sel.selectionStart else editor.caretModel.offset)
+    var endLine = doc.getLineNumber(if (sel.hasSelection()) sel.selectionEnd else editor.caretModel.offset)
+    // A selection that ends at column 0 of the next line doesn't really include that line.
+    if (sel.hasSelection() && endLine > startLine && doc.getLineStartOffset(endLine) == sel.selectionEnd) endLine--
+    // Not from a diff: you are reviewing the change there, so stay in the diff (the gutter shows the thread).
+    addThread(project, vfile, doc, startLine, endLine, reference, openSideBySide = !inDiff)
 }
 
 /**
@@ -90,13 +95,13 @@ fun addThread(project: Project, vfile: VirtualFile, doc: Document, startLine: In
     val code = doc.getText(com.intellij.openapi.util.TextRange(doc.getLineStartOffset(startLine), doc.getLineEndOffset(endLine)))
     val label = if (startLine == endLine) "line ${startLine + 1}" else "lines ${startLine + 1}-${endLine + 1}"
     val on = if (quote != null) "«${quote.take(80)}${if (quote.length > 80) "…" else ""}» (${vfile.name}, $label)" else "${vfile.name}, $label"
-    val text = if (reference) Messages.showMultilineInputDialog(project,
+    val text = if (reference) askText(project,
         "Reference on $on. The AI gets this code as context, it won't reply to it.\n" +
             "Optional note (why it matters, e.g. \"same pattern as here\"):",
-        "Add Reference", "", null, null)?.trim() ?: return
-    else Messages.showMultilineInputDialog(project,
+        "Add Reference")?.trim() ?: return
+    else askText(project,
         "Your comment on $on.\nEnd with ? for a question, ! to ask for a change.",
-        "Add Review Comment", "", null, null)?.trim()
+        "Add Review Comment")?.trim()
     if (!reference && text.isNullOrEmpty()) return
 
     val thread = ReviewThread(file = relativePath(project, vfile), startLine = startLine + 1, endLine = endLine + 1, code = code,

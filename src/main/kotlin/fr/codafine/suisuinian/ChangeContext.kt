@@ -17,11 +17,14 @@ import com.intellij.openapi.wm.IdeFrame
  *
  * A rebase or an amend gives the commit a new hash, but the `Change-Id: I…` line in its message stays,
  * and Gerrit uses it to tie every patchset to the same change. So each thread stores the Change-Id of
- * the commit that wrote its lines (found with `git blame`), and only the threads of the changes in the
- * current branch (upstream..HEAD) are shown. Checking out another change hides the others; coming back,
- * even after a rebase, shows them again, re-anchored by their code.
+ * the commit that wrote its lines (found with `git blame`).
  *
- * Threads with no Change-Id (old ones, or a repo without Gerrit) are always shown.
+ * By default only the threads of the commit you are on (HEAD) are shown: check out or rebase onto another
+ * commit → its own threads (often 0). The others are kept in threads.json; coming back to that commit
+ * (same Change-Id, even rebased or amended) shows them again. The toolbar can widen this to the whole
+ * branch (upstream..HEAD) or to every thread.
+ *
+ * A commit without a Change-Id is known by its hash. Outside git, everything is shown.
  */
 @Service(Service.Level.PROJECT)
 class ChangeContext(private val project: Project) {
@@ -30,26 +33,34 @@ class ChangeContext(private val project: Project) {
         private val CHANGE_ID = Regex("""(?m)^Change-Id:\s*(I[0-9a-f]{40})\s*$""")
     }
 
-    data class Change(val changeId: String, val hash: String, val subject: String)
+    data class Change(val changeId: String, val hash: String, val parent: String, val subject: String)
 
-    /** Changes of the current branch, HEAD first. Empty = not Gerrit / not git → show everything. */
+    /** Which threads the dock, gutter and preview show. */
+    enum class Scope { COMMIT, BRANCH, ALL }
+
+    /** Commits of the current branch, HEAD first (always at least HEAD). Empty = not git → show everything. */
     @Volatile var chain: List<Change> = emptyList(); private set
-    @Volatile var showAll = false
+    @Volatile var scope = Scope.COMMIT
         set(v) { field = v; ReviewStore.get(project).changed() }
 
     val head: Change? get() = chain.firstOrNull()
 
-    fun isVisible(t: ReviewThread): Boolean =
-        showAll || t.changeId == null || chain.isEmpty() || chain.any { it.changeId == t.changeId }
+    fun isVisible(t: ReviewThread): Boolean = when {
+        scope == Scope.ALL || chain.isEmpty() -> true
+        scope == Scope.COMMIT -> t.changeId == head?.changeId
+        else -> t.changeId == null || chain.any { it.changeId == t.changeId }
+    }
 
     fun subjectOf(changeId: String?): String? = chain.find { it.changeId == changeId }?.subject
 
     /** Re-reads the branch off the EDT. When it changed: re-anchor the threads and refresh every view. */
     fun refreshAsync() = ApplicationManager.getApplication().executeOnPooledThread {
         if (project.isDisposed) return@executeOnPooledThread
+        val old = chain.firstOrNull()
         val fresh = readChain()
         if (fresh == chain) return@executeOnPooledThread
         chain = fresh
+        moveToNewCommit(old, fresh.firstOrNull())
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed) return@invokeLater
             ReviewStore.get(project).threads.map { it.file }.distinct().forEach { CodeEdits.resync(project, it) }
@@ -57,15 +68,37 @@ class ChangeContext(private val project: Project) {
         }
     }
 
+    /**
+     * A new commit made on top of the old HEAD: the comments written before committing were given the old HEAD's
+     * change (the lines weren't committed yet). Those whose lines the new commit wrote move to it, so they stay visible.
+     * Runs on a pooled thread.
+     */
+    private fun moveToNewCommit(old: Change?, new: Change?) {
+        if (old == null || new == null || new.parent != old.hash || new.changeId == old.changeId) return
+        val candidates = ReviewStore.get(project).allThreads.filter { it.changeId == old.changeId && it.startLine > 0 }
+        if (candidates.isEmpty()) return
+        val moved = candidates.filter { t -> blamedCommits(t.file, t.startLine, t.endLine).let { it.isNotEmpty() && it.all { h -> h == new.hash } } }
+            .map { it.id }.toSet()
+        if (moved.isEmpty()) return
+        ReviewStore.get(project).updateAll { list -> list.filter { it.id in moved }.forEach { it.changeId = new.changeId } }
+    }
+
+    private fun blamedCommits(rel: String, start: Int, end: Int): List<String> {
+        val blame = git("blame", "--porcelain", "-L", "$start,${maxOf(start, end)}", "HEAD", "--", rel) ?: return emptyList()
+        return blame.lines().mapNotNull { Regex("^([0-9a-f]{40}) \\d+ \\d+").find(it)?.groupValues?.get(1) }
+    }
+
     private fun readChain(): List<Change> {
         val upstream = listOf("@{upstream}", "origin/master", "origin/main").firstOrNull { git("rev-parse", "--verify", "-q", it) != null }
-        val range = if (upstream != null) arrayOf("$upstream..HEAD", "-n", "50") else arrayOf("HEAD", "-n", "1")
-        val out = git("log", "--format=%H%x00%s%x00%B%x01", *range) ?: return emptyList()
+        fun log(vararg range: String) = git("log", "--format=%H%x00%P%x00%s%x00%B%x01", *range)
+        // Just pushed (HEAD = upstream): the range is empty, but HEAD is still the commit you are on.
+        val out = (if (upstream != null) log("$upstream..HEAD", "-n", "50") else null)?.takeIf { it.isNotBlank() }
+            ?: log("HEAD", "-n", "1") ?: return emptyList()
         return out.split('\u0001').mapNotNull { rec ->
             val parts = rec.trim('\n').split('\u0000')
-            if (parts.size < 3) return@mapNotNull null
-            val id = CHANGE_ID.findAll(parts[2]).lastOrNull()?.groupValues?.get(1) ?: return@mapNotNull null
-            Change(id, parts[0], parts[1])
+            if (parts.size < 4) return@mapNotNull null
+            val id = CHANGE_ID.findAll(parts[3]).lastOrNull()?.groupValues?.get(1) ?: parts[0]   // no Change-Id: the hash
+            Change(id, parts[0], parts[1].substringBefore(' '), parts[2])
         }
     }
 

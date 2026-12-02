@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+  <!-- Coin-coin: a rubber duck -->
+  <path d="M4.5 24.5 L2.5 15.5 L11.5 21 Z" fill="#FFC93C" stroke="#C98A00" stroke-width="1" stroke-linejoin="round"/>
+  <ellipse cx="19.5" cy="27" rx="15" ry="9" fill="#FFC93C" stroke="#C98A00" stroke-width="1"/>
+  <circle cx="25" cy="14" r="8" fill="#FFC93C" stroke="#C98A00" stroke-width="1"/>
+  <path d="M30.5 12.5 Q38.5 12.5 38.5 15.8 Q35.5 18.2 30.5 17 Z" fill="#FF8A3D" stroke="#C25E14" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M11 26 Q18.5 21.5 25 26.5 Q18.5 31.5 11 26 Z" fill="#F2B01E" stroke="none"/>
+  <circle cx="27" cy="12" r="1.8" fill="#222"/>
+  <circle cx="27.6" cy="11.4" r="0.6" fill="#fff"/>
+</svg>

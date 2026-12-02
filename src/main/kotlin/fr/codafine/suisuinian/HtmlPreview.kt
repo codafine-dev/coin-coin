@@ -32,6 +32,7 @@ import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.ui.jcef.JBCefBrowserBase
 import com.intellij.ui.jcef.JBCefJSQuery
 import com.intellij.util.Alarm
+import com.intellij.util.ui.JBUI
 import org.intellij.markdown.flavours.gfm.GFMFlavourDescriptor
 import org.intellij.markdown.html.HtmlGenerator
 import org.intellij.markdown.parser.MarkdownParser
@@ -40,12 +41,13 @@ import org.jsoup.nodes.DataNode
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.awt.BorderLayout
+import javax.swing.JButton
 import javax.swing.JPanel
 import javax.swing.SwingConstants
 
 /**
  * Coin-coin Preview: the HTML file rendered in a browser panel on the right.
- * Select text in the page → 🦆 button → a thread on the source lines of that block.
+ * Select text in the page → buddy picture (🦆 by default) → a thread on the source lines of that block.
  * Commented passages are highlighted, with a dot in the status color; a click on the dot jumps to the code.
  */
 object HtmlPreview {
@@ -164,7 +166,24 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     private var scrollY = 0
     private val gson = Gson()
 
+    // Top bar: what is waiting + Submit, so you don't have to go back to the Coin-coin window.
+    private val status = JBLabel()
+    // A plain Swing click has no write-intent lock (Submit saves documents) → go through the platform's invokeLater.
+    private val submit = JButton().apply {
+        addActionListener { ApplicationManager.getApplication().invokeLater { if (!project.isDisposed) SubmitAction.submit(project) } }
+    }
+    private val bar = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
+        border = JBUI.Borders.compound(JBUI.Borders.customLineBottom(com.intellij.ui.JBColor.border()), JBUI.Borders.empty(4, 8))
+        add(status, BorderLayout.CENTER)
+        add(submit, BorderLayout.EAST)
+    }
+    private var lastCount = -1
+    /** Folded / unfolded blocks inside the hover cards ("fold:" links). */
+    private val expanded = mutableSetOf<String>()
+
     init {
+        add(bar, BorderLayout.NORTH)
+        updateBar()
         add(empty, BorderLayout.CENTER)
         Disposer.register(this, browser)
         Disposer.register(this, query)
@@ -178,7 +197,10 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
             }
         })
         // Thread added, answered, resolved → redraw the dots.
-        bus.subscribe(ReviewStore.TOPIC, ReviewListener { schedule(150) })
+        // Thread added, answered, resolved → redraw the marks in the open page (no reload, so it shows at once).
+        bus.subscribe(ReviewStore.TOPIC, ReviewListener {
+            ApplicationManager.getApplication().invokeLater { if (!project.isDisposed) { updateBar(); pushThreads() } }
+        })
         // Switch to another HTML file while the preview is open → follow it.
         bus.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
             override fun selectionChanged(event: FileEditorManagerEvent) {
@@ -187,6 +209,24 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
                 if (tw.isVisible && HtmlPreview.isPreviewable(vf) && vf != file) show(vf)
             }
         })
+    }
+
+    /** Same rule as the Submit action: ⚪ threads not yet sent, or choices queued on cards. */
+    private fun updateBar() {
+        val all = ReviewStore.get(project).threads
+        val waiting = all.count { it.status == Status.WAITING && !it.busy }
+        val queued = all.count { it.queued != null }
+        val busy = all.count { it.busy }
+        val added = lastCount >= 0 && waiting > lastCount
+        lastCount = waiting
+        status.text = when {
+            busy > 0 -> "${aiName()} is reading $busy comment(s)…"
+            waiting + queued == 0 -> "Select text, then click the buddy to comment."
+            else -> (if (added) "✓ Comment added. " else "") +
+                "$waiting comment(s) waiting" + (if (queued > 0) ", $queued choice(s) queued" else "") + "."
+        }
+        submit.text = "Submit to ${aiName()}" + (if (waiting + queued > 0) " (${waiting + queued})" else "")
+        submit.isEnabled = waiting + queued > 0
     }
 
     fun show(vf: VirtualFile) {
@@ -216,18 +256,32 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         browser.loadHTML(doc.outerHtml(), vf.url)
     }
 
-    private fun pageData(vf: VirtualFile): Map<String, Any> {
-        val threads = ReviewStore.get(project).threadsFor(relativePath(project, vf)).filter { it.startLine > 0 }.map { t ->
+    private fun threadsData(vf: VirtualFile) =
+        ReviewStore.get(project).threadsFor(relativePath(project, vf)).filter { it.startLine > 0 }.map { t ->
             mapOf("id" to t.id, "l" to t.startLine, "e" to t.endLine, "s" to t.status.name,
                 "c" to "#" + ColorUtil.toHex(StatusStyle.color(t.status)), "q" to (t.quote ?: ""),
-                "tip" to StatusStyle.label(t.status) + " — " + (t.messages.firstOrNull()?.text ?: "").take(200))
+                // The same card as in the Coin-coin window (messages + reply / Approve / Acknowledge / star / delete).
+                "html" to ThreadHtml.render(project, t, expanded, compact = true))
         }
-        return mapOf("threads" to threads, "scroll" to scrollY)
+
+    private fun pageData(vf: VirtualFile): Map<String, Any> =
+        mapOf("threads" to threadsData(vf), "scroll" to scrollY, "buddy" to Buddy.dataUrl(), "buddySize" to Buddy.size(), "ai" to aiName(),
+            "cardBg" to StatusStyle.hex(com.intellij.util.ui.UIUtil.getPanelBackground()),
+            "cardFg" to StatusStyle.hex(com.intellij.util.ui.UIUtil.getLabelForeground()))
+
+    /** Sends the current threads to the page already loaded; it redraws highlights and dots in place. */
+    private fun pushThreads() {
+        val vf = file ?: return
+        if (!vf.isValid || empty.parent != null) return
+        val cef = browser.cefBrowser
+        cef.executeJavaScript("window.__ccSet && window.__ccSet(" + gson.toJson(threadsData(vf)) + ");", cef.url, 0)
     }
 
     private fun statusCss() = Status.entries.joinToString("\n") { s ->
         val hex = ColorUtil.toHex(StatusStyle.color(s))
-        "::highlight(cc-${s.name}) { background-color: #${hex}40; }"
+        // ⚪ is light gray: at the usual strength it vanishes on a white page, so it gets more.
+        val alpha = if (s == Status.WAITING) "80" else "55"
+        "::highlight(cc-${s.name}) { background-color: #${hex}$alpha; text-decoration: underline 2px #${hex}; }"
     }
 
     /** Messages from the page: {type: comment | jump | scroll}. Runs on a CEF thread. */
@@ -244,6 +298,15 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
                 val quote = o.get("text")?.asString?.trim()?.takeIf { it.isNotEmpty() }
                 addThread(project, vf, doc, start, end, reference = false, quote = quote, openSideBySide = false)
             }
+            // A link in a hover card: "reply:<id>", "fixit:<id>", "fold:<key>", "goto:<path>:<line>"…
+            "link" -> ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                val href = o.get("href")?.asString ?: return@invokeLater
+                if (href.startsWith("http://") || href.startsWith("https://")) { com.intellij.ide.BrowserUtil.browse(href); return@invokeLater }
+                val (cmd, id) = href.split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                if (cmd == "fold") { if (!expanded.remove(id)) expanded.add(id); pushThreads() }
+                else handleCommonLink(project, cmd, id)
+            }
             "jump" -> ApplicationManager.getApplication().invokeLater {
                 val vf = file ?: return@invokeLater
                 val t = ReviewStore.get(project).find(o.get("id").asString) ?: return@invokeLater
@@ -259,12 +322,14 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         private val CSS = """
             #cc-btn { position: absolute; display: none; z-index: 2147483647; padding: 3px 9px; border-radius: 12px;
               background: #222; color: #fff; font: 13px system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
-            .cc-dot { position: absolute; width: 12px; height: 12px; border-radius: 50%; z-index: 2147483646; cursor: pointer;
-              border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.25); }
-            .cc-block { box-shadow: inset 3px 0 0 var(--cc); background-color: color-mix(in srgb, var(--cc) 10%, transparent); }
+            #cc-btn.cc-img { background: none; padding: 0; box-shadow: none; border-radius: 0; }
+            #cc-btn.cc-img img { display: block; filter: drop-shadow(0 2px 4px rgba(0,0,0,.35)); }
+            .cc-dot { position: absolute; width: 14px; height: 14px; border-radius: 50%; z-index: 2147483646; cursor: pointer;
+              border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.45); }
+            .cc-block { box-shadow: inset 3px 0 0 var(--cc); background-color: color-mix(in srgb, var(--cc) 22%, transparent); }
         """.trimIndent()
 
-        /** Selection → 🦆 button (or Ctrl+Alt+Shift+C), highlights and dots, scroll kept across reloads. */
+        /** Selection → 🦆 button (or C, or Ctrl+Alt+Shift+C), highlights and dots, scroll kept across reloads. */
         private val JS = """
 (function () {
   var CC = window.__cc || { threads: [] };
@@ -274,6 +339,12 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
   // ---- select text → comment
   var btn = document.createElement('div');
   btn.id = 'cc-btn'; btn.textContent = '🦆 Coin-coin';
+  if (CC.buddy) {   // the picture from Settings → Tools → Coin-coin (the duck if none)
+    var img = document.createElement('img');
+    img.src = CC.buddy; img.style.height = (CC.buddySize || 48) + 'px'; img.draggable = false;
+    btn.textContent = ''; btn.appendChild(img); btn.className = 'cc-img';
+    btn.title = 'Comment on this (' + (CC.ai || 'Claude') + ' answers)';
+  }
   document.body.appendChild(btn);
   function selection() {
     var s = window.getSelection();
@@ -287,7 +358,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     return { type: 'comment', start: Math.min(la[0], lf[0]), end: Math.max(la[1], lf[1]), text: text.slice(0, 2000) };
   }
   document.addEventListener('mouseup', function (e) {
-    if (e.target === btn) return;
+    if (btn.contains(e.target) || e.target === card) return;
     setTimeout(function () {
       var info = selection();
       if (!info) { btn.style.display = 'none'; return; }
@@ -304,10 +375,14 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     if (info) __ccSend(info);
   });
   document.addEventListener('keydown', function (e) {
-    if (e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyC') {
-      var info = selection();
-      if (info) { e.preventDefault(); __ccSend(info); }
-    }
+    // C alone (Lin's habit) or Ctrl+Alt+Shift+C, with text selected. Not while typing in a field of the page.
+    var plainC = e.code === 'KeyC' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+    var combo = e.code === 'KeyC' && e.ctrlKey && e.altKey && e.shiftKey;
+    if (!plainC && !combo) return;
+    var t = e.target;
+    if (plainC && t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    var info = selection();
+    if (info) { e.preventDefault(); btn.style.display = 'none'; __ccSend(info); }
   });
 
   // ---- scroll position, so a reload after save doesn't jump to the top
@@ -337,8 +412,77 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     return range;
   }
 
+  // ---- hover card: the conversation + its buttons, same as in the Coin-coin window.
+  // In a shadow root, so the page's own CSS (tables, links…) doesn't change it.
+  var card = document.createElement('cc-card');
+  card.style.cssText = 'position:absolute;display:none;z-index:2147483647;';
+  var shadow = card.attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<style>' +
+    '.box{box-sizing:border-box;width:460px;max-width:calc(100vw - 16px);max-height:60vh;overflow:auto;padding:6px;' +
+    'border-radius:8px;border:1px solid rgba(0,0,0,.2);box-shadow:0 6px 24px rgba(0,0,0,.28);' +
+    'font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:' + (CC.cardBg || '#f7f8fa') + ';color:' + (CC.cardFg || '#1f2328') + '}' +
+    'a{text-decoration:none;cursor:pointer}a:hover{text-decoration:underline}' +
+    'pre{white-space:pre-wrap;overflow-wrap:anywhere}img{max-width:100%}p{margin:.3em 0}' +
+    '</style><div class="box"></div>';
+  var box = shadow.querySelector('.box');
+  document.body.appendChild(card);
+  var cardId = null, hideTimer = 0, hits = [];
+
+  function threadById(id) { for (var i = 0; i < CC.threads.length; i++) if (CC.threads[i].id === id) return CC.threads[i]; return null; }
+  function showCard(t, rect) {
+    clearTimeout(hideTimer);
+    if (cardId === t.id && card.style.display === 'block') return;
+    cardId = t.id;
+    box.innerHTML = t.html || '';
+    box.scrollTop = 0;
+    card.style.display = 'block';
+    var w = card.offsetWidth, h = card.offsetHeight;
+    var left = Math.max(8, Math.min(rect.left, window.innerWidth - w - 8));
+    var top = rect.bottom + 6;
+    if (top + h > window.innerHeight - 8 && rect.top - h - 6 > 8) top = rect.top - h - 6;   // no room below → above
+    card.style.left = (left + window.scrollX) + 'px';
+    card.style.top = (top + window.scrollY) + 'px';
+  }
+  function hideCard() { card.style.display = 'none'; cardId = null; }
+  function hideSoon() { clearTimeout(hideTimer); hideTimer = setTimeout(hideCard, 350); }
+  card.addEventListener('mouseenter', function () { clearTimeout(hideTimer); });
+  card.addEventListener('mouseleave', hideSoon);
+  // Links in the card → the plugin (reply, ✔ Approve, Acknowledge, ⭐ star, delete…)
+  shadow.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href]');
+    if (!a) return;
+    e.preventDefault(); e.stopPropagation();
+    var href = a.getAttribute('href');
+    if (href.charAt(0) === '#') return;
+    if (!/^fold:/.test(href)) hideCard();   // the action may open a dialog; fold keeps the card open
+    __ccSend({ type: 'link', href: href });
+  }, true);
+  // Hover the highlighted text (or a highlighted block) → its card.
+  var rafPending = false, lastMove = null;
+  document.addEventListener('mousemove', function (e) {
+    lastMove = e;
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(function () {
+      rafPending = false;
+      var ev = lastMove;
+      if (ev.target === card || (ev.target.classList && ev.target.classList.contains('cc-dot'))) return;
+      for (var i = 0; i < hits.length; i++) {
+        var rs = hits[i].range ? hits[i].range.getClientRects() : [hits[i].el.getBoundingClientRect()];
+        for (var j = 0; j < rs.length; j++) {
+          var r = rs[j];
+          if (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom) {
+            showCard(hits[i].t, r); return;
+          }
+        }
+      }
+      if (cardId) hideSoon();
+    });
+  });
+
   // ---- highlights and dots
   function draw() {
+    hits = [];
     document.querySelectorAll('.cc-dot').forEach(function (d) { d.remove(); });
     document.querySelectorAll('.cc-block').forEach(function (d) { d.classList.remove('cc-block'); d.style.removeProperty('--cc'); });
     var marks = {}, perTop = {};
@@ -362,18 +506,20 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         for (var i = 0; i < targets.length && !range; i++) range = findText(targets[i], t.q);
         if (!range && targets.length > 1) range = findText(targets[0].parentElement || document.body, t.q);
       }
-      if (range) (marks[t.s] = marks[t.s] || []).push(range);
-      else targets.forEach(function (el) { el.classList.add('cc-block'); el.style.setProperty('--cc', t.c); });
+      if (range) { (marks[t.s] = marks[t.s] || []).push(range); hits.push({ range: range, t: t }); }
+      else targets.forEach(function (el) { el.classList.add('cc-block'); el.style.setProperty('--cc', t.c); hits.push({ el: el, t: t }); });
 
       var r = (range || targets[0]).getBoundingClientRect();
       var top = Math.round(r.top + window.scrollY);
       var k = perTop[top] = (perTop[top] || 0) + 1;
       var dot = document.createElement('div');
-      dot.className = 'cc-dot'; dot.title = t.tip;
+      dot.className = 'cc-dot';
       dot.style.background = t.c;
       dot.style.top = (top + 2) + 'px';
       dot.style.left = (2 + (k - 1) * 14) + 'px';
       dot.addEventListener('click', function () { __ccSend({ type: 'jump', id: t.id }); });
+      dot.addEventListener('mouseenter', function () { showCard(t, dot.getBoundingClientRect()); });
+      dot.addEventListener('mouseleave', hideSoon);
       document.body.appendChild(dot);
     });
     if (window.CSS && CSS.highlights) {
@@ -382,6 +528,15 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     }
   }
   draw();
+  window.__ccSet = function (threads) {
+    CC.threads = threads || [];
+    draw();
+    // Card open on a thread that changed (folded a block, Claude answered…) → refresh it in place.
+    if (cardId) {
+      var t = threadById(cardId);
+      if (!t) hideCard(); else { var top = box.scrollTop; box.innerHTML = t.html || ''; box.scrollTop = top; }
+    }
+  };   // called by the plugin when threads change
   if (CC.scroll) window.scrollTo(0, CC.scroll);
   window.addEventListener('load', function () { draw(); if (CC.scroll) window.scrollTo(0, CC.scroll); });
   window.addEventListener('resize', draw);

@@ -14,15 +14,16 @@
     <depends optional="true" config-file="coin-coin-preview.xml">com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
-        <toolWindow id="Coin-coin" anchor="right" icon="AllIcons.Toolwindows.ToolWindowMessages"
+        <toolWindow id="Coin-coin" anchor="right" icon="/icons/duck.svg"
                     factoryClass="fr.codafine.suisuinian.ReviewToolWindowFactory"/>
         <editorFactoryListener implementation="fr.codafine.suisuinian.GutterMarkers$EditorListener"/>
+        <editorFactoryListener implementation="fr.codafine.suisuinian.BuddyEditorListener"/>
         <notificationGroup id="SuiSuiNian" displayType="BALLOON"/>
         <applicationConfigurable parentId="tools" instance="fr.codafine.suisuinian.CoinCoinConfigurable"
                                  id="fr.codafine.suisuinian.settings" displayName="Coin-coin"/>
         <fileEditorProvider implementation="fr.codafine.suisuinian.SideBySideProvider"/>
         <postStartupActivity implementation="fr.codafine.suisuinian.ChangeContextStartup"/>
-        <toolWindow id="Coin-coin Files" anchor="left" icon="AllIcons.Toolwindows.ToolWindowMessages"
+        <toolWindow id="Coin-coin Files" anchor="left" icon="/icons/duck.svg"
                     factoryClass="fr.codafine.suisuinian.FilesToolWindowFactory"/>
     </extensions>
 
