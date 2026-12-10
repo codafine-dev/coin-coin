@@ -22,10 +22,19 @@ import com.intellij.openapi.project.Project
 object Proposals {
     private data class Planned(val rel: String, val doc: Document, val before: String, val after: String)
 
-    /** True when no edit's old text is in its file any more (the files are there). */
-    private fun codeAlreadyChanged(project: Project, p: Proposal): Boolean = p.edits.isNotEmpty() && p.edits.all { e ->
-        val doc = CodeEdits.document(project, e.file) ?: return false
-        e.oldString.isNotEmpty() && !doc.text.contains(e.oldString)
+    private fun codeAlreadyChanged(project: Project, p: Proposal): Boolean =
+        alreadyApplied(p.edits) { rel -> CodeEdits.document(project, rel)?.text }
+
+    /**
+     * True only when every edit is visibly in its file: the old text is gone AND the new text is there.
+     * "Old text gone" alone is not proof: an old text copied wrong (’ for ', a space) matches nothing,
+     * and the thread would close with [DONE] while nothing changed. A deletion (empty new text) can't be
+     * proven this way, so it never counts as already applied.
+     */
+    fun alreadyApplied(edits: List<Edit>, textOf: (String) -> String?): Boolean = edits.isNotEmpty() && edits.all { e ->
+        val text = textOf(e.file) ?: return false
+        e.oldString.isNotEmpty() && e.newString.isNotBlank() &&
+            !text.contains(e.oldString) && text.contains(e.newString)
     }
 
     /** Checks every edit (old text must be in the file exactly once) and computes the new text. */
@@ -71,8 +80,9 @@ object Proposals {
     fun approve(project: Project, t: ReviewThread) {
         val p = t.proposal ?: return
         val planned = plan(project, p).getOrElse {
-            // None of the code to replace is left: another thread's patch already changed it. Nothing to ask
-            // Claude again → close with your [DONE] (have a look at the code).
+            // Every edit is already in the file (old text gone, new text there): another thread's patch did it.
+            // Nothing to ask Claude again → close with your [DONE] (have a look at the code).
+            // Otherwise it stays 🟠 with a warning: never [DONE] for a change that isn't in the file.
             if (codeAlreadyChanged(project, p)) {
                 closeApproved(project, t)
                 notify(project, "The code had already changed (another thread's patch?): closed with [DONE]. Check the code.")

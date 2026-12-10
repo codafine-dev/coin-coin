@@ -44,8 +44,9 @@ back). **Submit** then does everything: your choices first, then Claude answers 
   If Claude answers that it's already done (another thread's patch), the thread closes with your [DONE].
   If the patch can't be applied (the code moved), it stays 🟠 for you.
 - 🟣 **Acknowledge** → on Submit, `# [ACK] 决定：…` goes above the code, no change → ⚫.
-- 🟠 (fallback) **✔ Approve** → the patch is applied + `[DONE]` → ⚫. If none of the code to replace is left (another
-  patch already changed it), it closes with [DONE] and asks you to check. **✗ Reject** and **reply** work as before.
+- 🟠 (fallback) **✔ Approve** → the patch is applied + `[DONE]` → ⚫. If every edit is already in the file (old text
+  gone **and** new text there: another patch did it), it closes with [DONE] and asks you to check. If the old text is
+  just not found (copied wrong, ’ for '), it stays 🟠 with a warning: never a [DONE] for a change that isn't there. **✗ Reject** and **reply** work as before.
   Once applied, the thread keeps the Before / After of each edit.
 - 🟢 **✔ Approve** → you agree with the change: your `[DONE]` → ⚫ (no Resolved click). **Acknowledge** → seen, not yours:
   `[ACK] Seen.` → ⚫.
