@@ -19,36 +19,45 @@ while you keep reading.
    (the current version). The left side is the old version, so its line numbers don't match the file and the action is greyed out.
    Lines you only want Claude to *see* (a similar function, a rule): right-click → **Add Reference (No Reply)…**.
    They show as 📌 and go with every Submit as context. Claude never replies to them.
-2. Press **Submit** (`Ctrl+Alt+Shift+S`). Claude reads the repo (read-only) and answers every ⚪ thread.
+2. Press **Submit** (`Ctrl+Alt+Shift+S`). Claude reads the repo (read-only) and answers every 🟡 thread.
 3. Handle each thread, then clean up.
 
 ### Colors = who moves next
 
 | | status | next |
 |---|---|---|
-| ⚪ | waiting for AI | AI (press Submit) |
+| 🟡 | waiting for AI (yellow ring) | AI (press Submit) |
 | 🟣 | AI explained | you read it |
 | 🟠 | AI proposes a change | you **Approve** / **Reject** (**Preview** opens PyCharm's diff) |
-| 🟢 | changed | you look at it (**History for selection**) |
+| 🟢 | changed by Claude (older threads) | you: **✔ Approve** or **Acknowledge**, one click closes it |
 | ⚫ | resolved (`[DONE]` / `[ACK]`) | nobody, waits for cleanup |
 | 📌 | reference (taupe) | nobody, context for the AI |
 
-Replying always goes back to ⚪. Rejecting goes back to 🟣. Approving applies the edits **and writes Claude's summary
-`# [DONE] 决定：…` above the code** (one Ctrl+Z for both) → 🟢.
-Look at the change, then **✔ Resolved** → ⚫. Replying on 🟢 takes that [DONE] out again.
+Gray is only for resolved. Replying always goes back to 🟡. Rejecting goes back to 🟣. Approving applies the edits
+**and writes `# [DONE] 决定：…` above the code** (one Ctrl+Z for both) → ⚫ right away: no **Resolved** click.
 **Choose card by card, then Submit once.** A click on a card only records your choice (⏳ on the card, **undo** to take it
-back). **Submit** then does everything: your choices first, then Claude answers every ⚪ thread.
+back). **Submit** then does everything: your choices first, then Claude answers every 🟡 thread.
 - On the first Submit, Claude **only answers** (🟣). If a change would fix it, it says exactly what it would change.
 - One Approve = the whole change Claude described (the same fix in other places included). When there are real
   alternatives, Claude lists them and you get one **✔ 1. …**, **✔ 2. …** button per option.
-- 🟣 **✔ Approve** → on Submit, Claude writes the code and `# [DONE] 决定：…` above it (🟢). Your click is the approval.
+- 🟣 **✔ Approve** → on Submit, Claude writes the code and `# [DONE] 决定：…` above it → ⚫. Your click is the approval.
+  If Claude answers that it's already done (another thread's patch), the thread closes with your [DONE].
   If the patch can't be applied (the code moved), it stays 🟠 for you.
-- 🟣 **Acknowledge** → on Submit, Claude writes `# [ACK] 决定：…` (shown on the card before you click), no change → ⚫.
-- 🟠 (fallback) **✔ Approve** → the patch is applied + Claude's `[DONE]` → 🟢. **✗ Reject** and **reply** work as before.
-- 🟢 **✔ Resolved** → ⚫ right away (no Submit needed: the code and [DONE] are already written). **✔ Resolve all** at the top
-  of the dock (and in its toolbar) does it for every 🟢 thread. **reopen** on a ⚫ card brings it back.
+- 🟣 **Acknowledge** → on Submit, `# [ACK] 决定：…` goes above the code, no change → ⚫.
+- 🟠 (fallback) **✔ Approve** → the patch is applied + `[DONE]` → ⚫. If none of the code to replace is left (another
+  patch already changed it), it closes with [DONE] and asks you to check. **✗ Reject** and **reply** work as before.
+  Once applied, the thread keeps the Before / After of each edit.
+- 🟢 **✔ Approve** → you agree with the change: your `[DONE]` → ⚫ (no Resolved click). **Acknowledge** → seen, not yours:
+  `[ACK] Seen.` → ⚫.
+- **■ Resolved** (any card) → ⚫ now: nothing sent to the AI, nothing written. **🗑 delete** removes the thread.
+  **reopen** on a ⚫ card brings it back.
 
-The [DONE] / [ACK] text is always Claude's one-line summary (shown on the card before you click), never typed by you.
+Your choice ends the thread: it shows as **your** last line, `Lin · [DONE] 决定：…` or `Lin · [ACK] 决定：…`, and Claude adds
+nothing after it. The 决定 text is Claude's one-line summary (shown on the card before you click), never typed by you.
+
+The dock lists, top to bottom: your turn (🟣 🟠) → your answer is in, AI's turn (🟡, and ⏳ choices not submitted yet)
+→ 📌 references → ⚫ resolved. After an Approve and after Submit it scrolls back to the top.
+A comment you write belongs to the commit you're on, so it never hides from the dock.
 
 Marks on top: ❓ choose an option · ✋ AI disagrees · ⭐ worth writing in CLAUDE.md · 💤 the code changed since
 (checked each time the file opens; threads follow their code when lines move).
@@ -107,7 +116,7 @@ and rebase, and when you come back to PyCharm from a terminal. **Reload** forces
 message: the Change-Id already ties threads and commit together.
 
 ### Finish and clean up
-- Claude writes the decisions (`# [DONE] 决定：…` on Approve, `# [ACK] 决定：…` when you click Agree). Longer ones continue on
+- Claude writes the decisions (`# [DONE] 决定：…` on Approve, `# [ACK] 决定：…` when you click Acknowledge). Longer ones continue on
   lines like `#   more text` (prefix + 2 spaces).
 - **Clean Up [DONE] / [ACK]…**: deletes those blocks only (never normal comments), current file or whole project,
   in one command (one Ctrl+Z). Git stays yours: commit with the decisions first, then the cleaned version.

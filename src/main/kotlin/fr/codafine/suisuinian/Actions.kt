@@ -47,7 +47,7 @@ fun commentableFile(editor: Editor): VirtualFile? {
 /** A message ending with "!" asks for a change; anything else is a question. */
 fun intentOf(text: String) = if (text.trimEnd().endsWith("!")) MsgType.REQUEST else MsgType.QUESTION
 
-/** Select lines → write a comment → a ⚪ thread (waits for the AI). */
+/** Select lines → write a comment → a 🟡 thread (waits for the AI). */
 class AddCommentAction : AddOnSelectionAction(reference = false)
 
 /** Select lines → a 📌 reference: sent to the AI as context with the questions, no reply expected. */
@@ -112,12 +112,12 @@ fun addThread(project: Project, vfile: VirtualFile, doc: Document, startLine: In
     val firstInFile = ReviewStore.get(project).threadsFor(thread.file).isEmpty()
     thread.changeId = ChangeContext.get(project).head?.changeId
     ReviewStore.get(project).add(thread)
-    ChangeContext.get(project).assign(listOf(thread))   // the exact commit, by git blame
+    ChangeContext.get(project).assign(listOf(thread), yours = true)   // the commit you're on (see assign)
     // First comment in this file: reopen it side by side so the comment shows next to the code.
     if (firstInFile && openSideBySide) SideBySide.open(project, thread.file, thread.startLine)
 }
 
-/** Send every ⚪ thread to Claude in one run. Replies land as 🟣 (explained) or 🟠 (proposed change). */
+/** Send every 🟡 thread to Claude in one run. Replies land as 🟣 (explained) or 🟠 (proposed change). */
 class SubmitAction : AnAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
@@ -135,6 +135,7 @@ class SubmitAction : AnAction() {
             val base = project.basePath ?: return
             FileDocumentManager.getInstance().saveAllDocuments()
             // Your choices on the cards first (Acknowledge, Approve the patch, Looks good): they need no AI.
+            if (store.threads.any { it.queued != null || it.autoApply }) DockFocus.toTop(project)
             val done = applyQueued(project)
             // Re-anchor first, so Claude gets the right lines and the 💤 marks are fresh.
             store.threads.filter { it.status == Status.WAITING || it.status == Status.REFERENCE }.map { it.file }.distinct().forEach { CodeEdits.resync(project, it) }
@@ -155,6 +156,7 @@ class SubmitAction : AnAction() {
                         ClaudeRunner.run(base, prompt, null, indicator)
                     }
                     result.sessionId?.let { store.claudeSession = it }
+                    DockFocus.toTop(project)
                     store.updateAll { list ->
                         for (t in list.filter { th -> todo.any { it.id == th.id } }) {
                             t.busy = false
@@ -176,7 +178,14 @@ class SubmitAction : AnAction() {
                     store.updateAll { list -> list.filter { it.id in agreed }.forEach { it.autoApply = false } }
                     ApplicationManager.getApplication().invokeLater {
                         if (project.isDisposed) return@invokeLater
-                        for (id in agreed) store.find(id)?.takeIf { it.status == Status.PROPOSED }?.let { Proposals.approve(project, it) }
+                        if (agreed.isNotEmpty()) DockFocus.toTop(project)
+                        for (id in agreed) store.find(id)?.let {
+                            when (it.status) {
+                                Status.PROPOSED -> Proposals.approve(project, it)
+                                Status.EXPLAINED -> closeApproved(project, it)   // no patch: nothing left to do
+                                else -> {}
+                            }
+                        }
                     }
                     val missed = todo.count { it.id !in result.replies }
                     val proposed = result.replies.values.count { it.propose }

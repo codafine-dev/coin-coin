@@ -17,6 +17,10 @@ object ThreadHtml {
         return i >= 0 && t.messages[i].type == MsgType.APPROVE && t.messages.drop(i + 1).all { it.type == MsgType.CHANGE }
     }
 
+    /** A change note without its words: "Applied 2 edits: …" / "The change you approved:" go, the Before / After stays. */
+    fun stripChangeWords(html: String): String =
+        html.replace(Regex("""^\s*<p>(Applied \d+ edits?:.*?|The change you approved:)</p>""", RegexOption.DOT_MATCHES_ALL), "").trim()
+
     /** Extra space between lines of text (Swing ignores CSS line-height). */
     const val LINE_SPACING = 0.6f
 
@@ -90,12 +94,17 @@ object ThreadHtml {
             if (!compact && t.code.isNotBlank() && t.startLine > 0) append(r.renderSnippet(t.code, "${t.id}:code"))
 
             // messages: author color on the dot + name
-            // "Approved" is not shown (the status says it). What Claude did after its proposal ("Applied…", [DONE]/[ACK])
-            // goes into the same bubble as its explanation.
+            // Your Approve / Acknowledge shows as your own [DONE] / [ACK] line, the last one of the thread.
+            // Claude's Before / After (and [DONE]/[ACK] in old threads) goes into the same bubble as its explanation.
             var open = false
             var prev: Message? = null
+            val hasDone = t.messages.any { it.type == MsgType.DONE }
             t.messages.forEachIndexed { idx, m ->
-                if (m.type == MsgType.APPROVE) return@forEachIndexed
+                // The [DONE] says it all: no "Approved: …" request next to it, and of a change note only
+                // the Before / After stays (the "Applied …" words repeat the [DONE]).
+                if (hasDone && m.type == MsgType.APPROVE) return@forEachIndexed
+                val shown = if (hasDone && m.type == MsgType.CHANGE) m.copy(text = stripChangeWords(m.text)) else m
+                if (shown.type == MsgType.CHANGE && shown.text.isBlank()) return@forEachIndexed
                 val followUp = open && prev?.authorKind == AuthorKind.AI && m.authorKind == AuthorKind.AI &&
                     m.displayName == prev?.displayName && m.type in setOf(MsgType.CHANGE, MsgType.DONE, MsgType.ACK)
                 if (!followUp) {
@@ -104,7 +113,9 @@ object ThreadHtml {
                     val kindNote = when (m.authorKind) { AuthorKind.GERRIT -> " (Gerrit)"; else -> "" }
                     append("<table width='100%' cellspacing='0' cellpadding='8' style='margin-top:8px'><tr><td bgcolor='$bubble' style='color:$text'>")
                     append("<span style='color:$ac'>●</span> <b style='color:$ac'>${ReplyRenderer.esc(m.displayName)}</b>")
-                    append("<span style='color:$muted'>$kindNote · ${typeLabel(m.type)} · ${m.time}</span>")
+                    val pending = m.type == MsgType.APPROVE && idx == t.messages.lastIndex && t.status == Status.WAITING
+                    val label = if (pending) "approve → [DONE] on Submit" else typeLabel(m.type)
+                    append("<span style='color:$muted'>$kindNote · $label · ${m.time}</span>")
                     open = true
                 }
                 append("<div style='margin-top:6px'>")
@@ -114,7 +125,7 @@ object ThreadHtml {
                         m.at?.let { at -> append(" &nbsp;<a href='goto:${ReplyRenderer.esc(at)}' style='color:$link'>${ReplyRenderer.esc(at)}</a>") }
                         if (m.text.isNotEmpty()) append("</p>")
                     }
-                    isHtml(m) -> append(r.render(m.text, "${t.id}:$idx", t.file))
+                    isHtml(m) -> append(r.render(shown.text, "${t.id}:$idx", t.file))
                     // Plain text (you, Gerrit, imported AI lines): "<p>" stays visible as text.
                     else -> append(r.render("<p>${ReplyRenderer.esc(m.text).replace("\n", "<br>")}</p>", "${t.id}:$idx", t.file))
                 }
@@ -128,7 +139,10 @@ object ThreadHtml {
                 append("<div style='margin-top:8px;color:$statusHex'><b>Proposed change:</b> ${p.edits.size} edit(s) in ${ReplyRenderer.esc(files)}</div>")
             }
 
-            if (t.status == Status.EXPLAINED)
+            if (t.status == Status.EXPLAINED && t.alreadyApproved())
+                append("<div style='margin-top:8px;color:$muted'>Already approved, ${aiName()} says it's done: " +
+                    "<b>Approve</b> closes it now with <code>[DONE] 决定：${ReplyRenderer.esc(Proposals.decisionOf(t))}</code></div>")
+            else if (t.status == Status.EXPLAINED)
                 append("<div style='margin-top:8px;color:$muted'><b>Approve</b> → ${aiName()} writes the code + <code># [DONE] …</code><br>" +
                     "<b>Acknowledge</b> → <code># [ACK] 决定：${ReplyRenderer.esc(Proposals.decisionOf(t))}</code></div>")
             if (t.busy && t.autoApply) append("<div style='margin-top:8px;color:$muted'>You agreed: the change is applied as soon as ${aiName()} sends it.</div>")
@@ -154,7 +168,7 @@ object ThreadHtml {
                         items += strong("ack", "Acknowledge")
                     }
                     Status.PROPOSED -> { items += strong("approve", "✔ Approve"); items += a("preview", "Preview change"); items += a("reject", "✗ Reject…") }
-                    // Approve = "I agree with the change, keep it". It does NOT close the thread: Resolved does.
+                    // Approve = "I agree with the change, keep it" → your [DONE], closed. Acknowledge = seen → your [ACK], closed.
                     Status.CHANGED -> {
                         if (approvedChange(t)) items += "<span style='color:$statusHex'><b>✔ approved</b></span>"
                         else items += strong("agree", "✔ Approve")

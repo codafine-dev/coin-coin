@@ -190,6 +190,7 @@ class ThreadsSidePanel(
             editorKit = StatusStyle.spaciousKit(ThreadHtml.LINE_SPACING)
             isEditable = false
             isOpaque = false
+            (caret as? javax.swing.text.DefaultCaret)?.updatePolicy = javax.swing.text.DefaultCaret.NEVER_UPDATE
             text = html()
             addHyperlinkListener { e ->
                 if (e.eventType != HyperlinkEvent.EventType.ACTIVATED) return@addHyperlinkListener

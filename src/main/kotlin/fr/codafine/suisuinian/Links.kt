@@ -13,7 +13,7 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
     when (cmd) {
         "open" -> SideBySide.open(project, t.file, maxOf(1, t.startLine))
         "reply" -> {
-            // A follow-up always goes back to ⚪: the AI moves next.
+            // A follow-up always goes back to 🟡: the AI moves next.
             val text = askText(project,
                 "Your reply (end with ! to ask for a change). It waits for Submit.", "Reply")?.trim()
             if (text.isNullOrEmpty()) return true
@@ -28,11 +28,15 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
         "fixit", "fixit1", "fixit2", "fixit3", "fixit4", "fixit5", "fixit6" -> {
             val n = cmd.removePrefix("fixit").toIntOrNull()
             val choice = n?.let { t.options.getOrNull(it - 1) }
+            // You already approved and Claude answered without a patch ("already done"): close it now with
+            // your [DONE], don't send the same request again.
+            if (choice == null && t.alreadyApproved()) { closeApproved(project, t); DockFocus.toTop(project); return true }
             val text = if (choice != null) "Approved: change the code as you described — option $n: $choice!"
                 else "Approved: change the code as you described!"
-            // 🟣 → ⚪ "I agree, change it". Sent at the next Submit. The click IS the approval: the patch is applied
+            // 🟣 → 🟡 "I agree, change it". Sent at the next Submit. The click IS the approval: the patch is applied
             // when it comes back (🟢 + Claude's [DONE]). If it can't be applied, it stays 🟠 for you.
             CodeEdits.removeDecisionAbove(project, t)
+            DockFocus.toTop(project)
             store.update(id) {
                 it.messages += Message("Lin", text, kind = AuthorKind.ME, type = MsgType.APPROVE)
                 it.status = Status.WAITING; it.proposal = null; it.lastError = null; it.autoApply = true
@@ -50,25 +54,30 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
             it.status = Status.RESOLVED; it.queued = null; it.busy = false
             if (it.autoApply) { it.autoApply = false; if (it.messages.lastOrNull()?.type == MsgType.APPROVE) it.messages.removeAt(it.messages.size - 1) }
         }
-        // 🟢 stays 🟢: you agree with the change Claude made, it is kept. Not finished: "Resolved" closes it.
+        // 🟢 → ⚫: you agree with the change Claude made, it is kept, and the thread ends with your [DONE].
         // The change is already in the file: its Before / After comes from git (not committed yet, or the last commit).
         "agree" -> if (t.status == Status.CHANGED && !ThreadHtml.approvedChange(t)) {
             val base = project.basePath
             com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
                 val diff = base?.let { BeforeAfter.html(t.file, BeforeAfter.fromGit(it, t.file, t.startLine, t.endLine)) }.orEmpty()
                 store.update(id) {
-                    it.messages += Message("Lin", "Approved: I agree with this change.", kind = AuthorKind.ME, type = MsgType.APPROVE)
-                    if (diff.isNotEmpty()) {
+                    // Only if the thread doesn't show a Before / After yet (an applied patch already has one).
+                    val hasDiff = it.messages.any { m -> m.type == MsgType.CHANGE && ThreadHtml.stripChangeWords(m.text).isNotBlank() }
+                    if (diff.isNotEmpty() && !hasDiff) {
                         val ai = it.messages.lastOrNull { m -> m.authorKind == AuthorKind.AI }?.displayName ?: aiName()
-                        it.messages += Message(ai, "<p>The change you approved:</p>$diff", kind = AuthorKind.AI, type = MsgType.CHANGE)
+                        it.messages += Message(ai, diff, kind = AuthorKind.AI, type = MsgType.CHANGE)
                     }
-                    it.queued = null
+                    // The [DONE] Claude wrote when it changed the code becomes yours (same text, same place).
+                    val claudeDone = it.messages.indexOfLast { m -> m.type == MsgType.DONE && m.authorKind == AuthorKind.AI }
+                    val old = if (claudeDone >= 0) it.messages.removeAt(claudeDone) else null
+                    it.signDone(old?.text?.substringAfter("决定：", "")?.takeIf { d -> d.isNotBlank() } ?: Proposals.decisionOf(it), old?.at)
+                    it.status = Status.RESOLVED; it.queued = null
                 }
             }
         }
         "unqueue" -> store.update(id) { it.queued = null; if (it.autoApply && it.status == Status.WAITING) undoFix(it) }
         "preview" -> Proposals.preview(project, t)
-        "approve" -> store.update(id) { it.queued = Queued.APPROVE }
+        "approve" -> { DockFocus.toTop(project); store.update(id) { it.queued = Queued.APPROVE } }
         "reject" -> {
             val why = askText(project, "Why not? (optional — it becomes a discussion, 🟣)",
                 "Reject Proposal") ?: return true
@@ -86,20 +95,53 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
 }
 
 /**
- * 🟣 → ⚫: you agree with Claude's answer, no change. Claude then writes "# [ACK] 决定：…" above the code,
- * saying what you agreed to (its one-line summary).
+ * 🟣 → ⚫: you agree with Claude's answer, no change. "# [ACK] 决定：…" goes above the code (Claude's one-line
+ * summary of what you agreed to), and the thread ends with YOUR [ACK] line: nobody answers after it.
  */
 fun applyAck(project: Project, t: ReviewThread) {
     val decision = Proposals.decisionOf(t)
     val written = t.startLine > 0 && !t.stale &&
         (CodeEdits.hasDecisionAbove(project, t) || CodeEdits.insertDecision(project, t, "ACK", decision))
-    val ai = t.messages.lastOrNull { it.authorKind == AuthorKind.AI }?.displayName ?: aiName()
     ReviewStore.get(project).update(t.id) {
-        it.messages += Message(ai, "[ACK] 决定：$decision", kind = AuthorKind.AI, type = MsgType.ACK,
+        it.messages += Message("Lin", "[ACK] 决定：$decision", kind = AuthorKind.ME, type = MsgType.ACK,
             at = if (written) "${it.file}:${maxOf(1, it.startLine - 1)}" else null)
         it.status = Status.RESOLVED
     }
     if (!written) notify(project, "Closed. Nothing written in the code (the lines can't be found: 💤 or no line).")
+}
+
+/**
+ * Your Approve becomes your own "[DONE] 决定：…" line, the last message of the thread: the conversation ends there.
+ * Replaces the pending "Approved: …" request if it's still your last word, else adds the line.
+ */
+fun ReviewThread.signDone(decision: String, at: String?) {
+    val line = Message("Lin", "[DONE] 决定：$decision", kind = AuthorKind.ME, type = MsgType.DONE, at = at)
+    val i = messages.indexOfLast { it.authorKind == AuthorKind.ME && it.type == MsgType.APPROVE }
+    if (i >= 0 && messages.drop(i + 1).none { it.authorKind == AuthorKind.ME }) {
+        messages.removeAt(i); messages += line
+    } else messages += line
+}
+
+/** Your last word was an Approve and Claude answered it with a plain reply (no patch). */
+fun ReviewThread.alreadyApproved(): Boolean {
+    val lastMine = messages.indexOfLast { it.authorKind == AuthorKind.ME }
+    return lastMine >= 0 && messages[lastMine].type == MsgType.APPROVE && status == Status.EXPLAINED &&
+        messages.drop(lastMine + 1).any { it.authorKind == AuthorKind.AI }
+}
+
+/**
+ * You clicked Approve but Claude answered without a patch (e.g. "already done by the other thread's patch"):
+ * nothing left to change, so the thread closes with your [DONE] instead of asking you to approve again.
+ */
+fun closeApproved(project: Project, t: ReviewThread) {
+    val decision = Proposals.decisionOf(t)
+    val written = t.startLine > 0 && !t.stale &&
+        (CodeEdits.hasDecisionAbove(project, t) || CodeEdits.insertDecision(project, t, "DONE", decision))
+    ReviewStore.get(project).update(t.id) {
+        it.signDone(decision, if (written) "${it.file}:${maxOf(1, it.startLine - 1)}" else null)
+        it.status = Status.RESOLVED
+        it.proposal = null
+    }
 }
 
 /** "Approve" taken back before Submit: back to 🟣, the request message removed. */

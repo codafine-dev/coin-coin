@@ -223,7 +223,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         })
     }
 
-    /** Same rule as the Submit action: ⚪ threads not yet sent, or choices queued on cards. */
+    /** Same rule as the Submit action: 🟡 threads not yet sent, or choices queued on cards. */
     private fun updateBar() {
         val all = ReviewStore.get(project).threads
         val waiting = all.count { it.status == Status.WAITING && !it.busy }
@@ -303,7 +303,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     }
 
     /**
-     * The highlight on the commented text says only one thing: gray = waiting for the AI, purple = answered
+     * The highlight on the commented text says only one thing: yellow = waiting for the AI, purple = answered
      * (explained, change proposed or made). The dot next to it keeps the exact status color.
      */
     private fun highlightKey(s: Status) = when (s) {
@@ -313,7 +313,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     }
 
     private fun highlightColor(s: Status) = when (highlightKey(s)) {
-        "WAITING" -> java.awt.Color(0x8A, 0x8A, 0x8A)
+        "WAITING" -> StatusStyle.color(Status.WAITING)   // yellow: gray is only for resolved
         "REFERENCE" -> StatusStyle.color(Status.REFERENCE)
         else -> java.awt.Color(0x93, 0x33, 0xEA)
     }

@@ -22,6 +22,12 @@ import com.intellij.openapi.project.Project
 object Proposals {
     private data class Planned(val rel: String, val doc: Document, val before: String, val after: String)
 
+    /** True when no edit's old text is in its file any more (the files are there). */
+    private fun codeAlreadyChanged(project: Project, p: Proposal): Boolean = p.edits.isNotEmpty() && p.edits.all { e ->
+        val doc = CodeEdits.document(project, e.file) ?: return false
+        e.oldString.isNotEmpty() && !doc.text.contains(e.oldString)
+    }
+
     /** Checks every edit (old text must be in the file exactly once) and computes the new text. */
     private fun plan(project: Project, p: Proposal): Result<List<Planned>> {
         val byFile = p.edits.groupBy { it.file }
@@ -60,11 +66,20 @@ object Proposals {
 
     /**
      * Applies the edits AND writes the AI's `# [DONE] 决定：…` above the thread's code, in one command
-     * (one Ctrl+Z undoes both). The thread goes 🟢: you look at the change, then "Looks good" → ⚫.
+     * (one Ctrl+Z undoes both). The thread ends with your own [DONE] line → ⚫ (Claude adds nothing after it).
      */
     fun approve(project: Project, t: ReviewThread) {
         val p = t.proposal ?: return
-        val planned = plan(project, p).getOrElse { notify(project, "Can't apply: ${it.message}. Reply to ask for a new proposal.", NotificationType.WARNING); return }
+        val planned = plan(project, p).getOrElse {
+            // None of the code to replace is left: another thread's patch already changed it. Nothing to ask
+            // Claude again → close with your [DONE] (have a look at the code).
+            if (codeAlreadyChanged(project, p)) {
+                closeApproved(project, t)
+                notify(project, "The code had already changed (another thread's patch?): closed with [DONE]. Check the code.")
+                return
+            }
+            notify(project, "Can't apply: ${it.message}. Reply to ask for a new proposal.", NotificationType.WARNING); return
+        }
         val tag = "ssn-${t.id}"
         val decision = decisionOf(t)
         data class Range(val rel: String, var l1: Int, var l2: Int)
@@ -118,19 +133,17 @@ object Proposals {
                 list.filter { it.id != t.id && it.file == rel && it.startLine >= line }.forEach { it.startLine += inserted; it.endLine += inserted }
             }
         }
-        val files = planned.joinToString(", ") { it.rel }
-        val links = ranges.joinToString(", ") { r ->
-            val lines = if (r.l1 == r.l2) "${r.l1}" else "${r.l1}-${r.l2}"
-            "<a href=\"goto:${r.rel}:${r.l1}\">${ReplyRenderer.esc(r.rel)}:$lines</a>"
-        }.ifEmpty { ReplyRenderer.esc(files) }
         ReviewStore.get(project).update(t.id) {
-            // Before / After of each edit, so you see what you agreed to once it is applied.
+            // Before / After of each edit (so you see what you agreed to), in Claude's bubble right after its proposal.
+            // Then your [DONE] closes the thread: no "Applied …" note, the [DONE] says what changed.
             val diff = p.edits.joinToString("") { e -> BeforeAfter.html(e.file, listOf(e.oldString to e.newString)) }
-            it.messages += Message(lastAi(it), "<p>Applied ${p.edits.size} edit${if (p.edits.size > 1) "s" else ""}: $links</p>$diff",
-                kind = AuthorKind.AI, type = MsgType.CHANGE)
-            it.messages += Message(lastAi(it), "[DONE] 决定：$decision", kind = AuthorKind.AI, type = MsgType.DONE,
-                at = doneAt?.let { (rel, line) -> "$rel:$line" })
-            it.status = Status.CHANGED
+            if (diff.isNotEmpty()) {
+                val change = Message(lastAi(it), diff, kind = AuthorKind.AI, type = MsgType.CHANGE)
+                val proposalAt = it.messages.indexOfLast { m -> m.type == MsgType.PROPOSAL }
+                if (proposalAt >= 0) it.messages.add(proposalAt + 1, change) else it.messages += change
+            }
+            it.signDone(decision, doneAt?.let { (rel, line) -> "$rel:$line" })
+            it.status = Status.RESOLVED
             it.proposal = null
             if (newCode != null) { it.startLine = newStart; it.endLine = newEnd; it.code = newCode!!; it.stale = false }
         }

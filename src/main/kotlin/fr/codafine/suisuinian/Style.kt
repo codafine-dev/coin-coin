@@ -22,7 +22,7 @@ import javax.swing.text.html.ParagraphView
  */
 object StatusStyle {
     fun color(s: Status): JBColor = when (s) {
-        Status.WAITING -> JBColor(0xB4BAC2, 0x9BA1A8)    // ⚪ no color: waiting for the AI
+        Status.WAITING -> JBColor(0xD9A400, 0xFFD43B)    // 🟡 yellow: waiting for the AI (gray is only for resolved)
         Status.EXPLAINED -> JBColor(0x9333EA, 0xB57BFF)  // 🟣 purple: AI explained, I read
         Status.PROPOSED -> JBColor(0xE8590C, 0xFF922B)   // 🟠 orange: AI proposes a patch, I decide
         Status.CHANGED -> JBColor(0x2B8A3E, 0x51CF66)    // 🟢 green: changed, I look at the change
@@ -71,7 +71,7 @@ object StatusStyle {
     fun mix(a: Color, b: Color, t: Double) = Color(
         (a.red + (b.red - a.red) * t).toInt(), (a.green + (b.green - a.green) * t).toInt(), (a.blue + (b.blue - a.blue) * t).toInt())
 
-    /** Filled dot; [hollow] draws a ring (used for ⚪ waiting). */
+    /** Filled dot; [hollow] draws a ring (used for 🟡 waiting). */
     class Dot(private val color: Color, private val size: Int = 10, private val hollow: Boolean = false) : Icon {
         override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
             val g2 = g.create() as Graphics2D

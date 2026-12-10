@@ -34,6 +34,10 @@ object DockFocus {
     val TOPIC = Topic.create("SuiSuiNian focus", Listener::class.java)
     /** Kept for a dock that isn't built yet (first open). */
     val PENDING = Key.create<String>("suisuinian.pendingFocus")
+    /** Set before a store change: the dock's next render goes back to the top (after Approve, after Submit). */
+    val TOP = Key.create<Boolean>("suisuinian.scrollTop")
+
+    fun toTop(project: Project) = project.putUserData(TOP, true)
 
     fun show(project: Project, id: String) {
         project.putUserData(PENDING, id)
@@ -50,6 +54,8 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
     private val view = JEditorPane().apply {
         editorKit = StatusStyle.spaciousKit(ThreadHtml.LINE_SPACING)
         isEditable = false
+        // New text must not move the view (by default the caret goes to the end → scrolls to the bottom).
+        (caret as? javax.swing.text.DefaultCaret)?.updatePolicy = javax.swing.text.DefaultCaret.NEVER_UPDATE
         addHyperlinkListener { if (it.eventType == HyperlinkEvent.EventType.ACTIVATED) onLink(it.description) }
     }
     private val scroll = JBScrollPane(view)
@@ -117,7 +123,15 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
 
     private fun render(keepScroll: Boolean = true) {
         val fg = StatusStyle.hex(UIUtil.getLabelForeground())
-        val threads = store.threads.sortedWith(compareBy({ it.status == Status.RESOLVED }, { it.file }, { it.startLine }))
+        // Top to bottom: your turn (🟣 🟠 🟢, you haven't answered) → you answered, the AI's turn (🟡) → references → resolved (⚫).
+        // A choice clicked but not submitted yet (Acknowledge, Approve: ⏳) counts as answered → group 2.
+        fun group(t: ReviewThread) = if (t.queued != null && t.status != Status.RESOLVED) 1 else when (t.status) {
+            Status.PROPOSED, Status.EXPLAINED, Status.CHANGED -> 0
+            Status.WAITING -> 1
+            Status.REFERENCE -> 2
+            Status.RESOLVED -> 3
+        }
+        val threads = store.threads.sortedWith(compareBy({ group(it) }, { it.file }, { it.startLine }))
         val html = buildString {
             append("<html><body style='font-family:sans-serif;color:$fg;margin:10px'>")
             val ctx = ChangeContext.get(project)
@@ -150,7 +164,13 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
         val viewport = scroll.viewport
         val pos = viewport.viewPosition
         view.text = html
-        if (keepScroll) ApplicationManager.getApplication().invokeLater { viewport.viewPosition = pos }
+        // Several renders can follow one change (each card choice applied…): all of them go to the top,
+        // the flag is cleared once they're done.
+        val top = project.getUserData(DockFocus.TOP) == true
+        if (top || keepScroll) ApplicationManager.getApplication().invokeLater {
+            if (top) { viewport.viewPosition = java.awt.Point(0, 0); project.putUserData(DockFocus.TOP, null) }
+            else viewport.viewPosition = pos
+        }
     }
 
     private fun onLink(link: String) {

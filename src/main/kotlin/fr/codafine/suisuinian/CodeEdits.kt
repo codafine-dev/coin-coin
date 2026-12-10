@@ -74,8 +74,7 @@ object CodeEdits {
                 if (marker != null && th.status != Status.RESOLVED) {
                     th.status = Status.RESOLVED
                     if (th.messages.none { it.type == MsgType.DONE || it.type == MsgType.ACK })
-                        th.messages += Message(th.messages.lastOrNull { it.authorKind == AuthorKind.AI }?.displayName ?: "Claude",
-                            "[${marker.first}] ${marker.second}", kind = AuthorKind.AI,
+                        th.messages += Message("Lin", "[${marker.first}] ${marker.second}", kind = AuthorKind.ME,
                             type = if (marker.first == "DONE") MsgType.DONE else MsgType.ACK)
                 }
             }

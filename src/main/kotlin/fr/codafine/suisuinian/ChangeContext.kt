@@ -155,13 +155,19 @@ class ChangeContext(private val project: Project) {
         return c.first().changeId
     }
 
-    /** Gives new threads their change in the background (blame can take a moment). */
-    fun assign(threads: List<ReviewThread>) {
+    /**
+     * Gives new threads their change in the background (blame can take a moment).
+     * [yours] = a comment you just wrote: while the dock shows only this commit, it goes to HEAD's change,
+     * so it never disappears from where you wrote it (blame could pick an older commit of the branch, hidden).
+     */
+    fun assign(threads: List<ReviewThread>, yours: Boolean = false) {
         if (threads.isEmpty()) return
         ApplicationManager.getApplication().executeOnPooledThread {
             if (chain.isEmpty()) chain = readChain()
             if (chain.isEmpty()) return@executeOnPooledThread
-            val ids = threads.associate { it.id to changeForLines(it.file, it.startLine, it.endLine) }
+            val ids = threads.associate {
+                it.id to if (yours && scope == Scope.COMMIT) chain.first().changeId else changeForLines(it.file, it.startLine, it.endLine)
+            }
             ReviewStore.get(project).updateAll { list -> list.filter { it.id in ids }.forEach { it.changeId = ids[it.id] } }
         }
     }

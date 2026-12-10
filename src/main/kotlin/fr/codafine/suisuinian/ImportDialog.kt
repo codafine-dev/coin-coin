@@ -186,7 +186,7 @@ class ImportDialog(private val project: Project) : DialogWrapper(project) {
         ReviewStore.get(project).addAll(p.threads)
         ChangeContext.get(project).assign(p.threads)
         p.threads.map { it.file }.distinct().forEach { CodeEdits.resync(project, it) }
-        notify(project, "Imported ${p.comments} comment(s) in ${p.files} file(s). ⚪ ones wait for the AI: press Submit.")
+        notify(project, "Imported ${p.comments} comment(s) in ${p.files} file(s). 🟡 ones wait for the AI: press Submit.")
         super.doOKAction()
     }
 }
