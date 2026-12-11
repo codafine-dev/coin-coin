@@ -89,6 +89,15 @@ reloads shortly after each save.
 PyCharm's own Markdown preview belongs to the Markdown plugin, so comments only work in Coin-coin Preview.
 The preview needs PyCharm's built-in browser (JCEF). Without it, the rest of the plugin works the same.
 
+### Project skills (the project's conventions)
+
+**Settings → Tools → Coin-coin → Skills**: one or more files (`;` between them) the AI gets on every Submit, e.g.
+`.claude/skills/patch-review/SKILL.md`. A relative path starts from the project folder, so one setting serves every
+project; a project without that file just skips it. The plugin reads the files itself and adds them to the rules:
+the AI applies their conventions to its answers and proposed edits (a "review only" skill still only gives its rules).
+Without any skill, the AI still has to follow the project's patterns: it looks for 1-2 places in the repo that do the
+same kind of thing, does it their way, and names the example.
+
 ### Your own pop-up picture
 
 **Settings → Tools → Coin-coin → Picture**: pick a PNG, JPG or GIF (Woody today, Buzz tomorrow). You see it before you

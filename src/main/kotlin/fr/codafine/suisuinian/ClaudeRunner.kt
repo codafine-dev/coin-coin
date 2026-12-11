@@ -43,6 +43,10 @@ or from other AIs (shown with their names). Each message has a type: QUESTION, R
 REPLY, PROPOSAL, REJECT, CHANGE, COMMENT (a reviewer's point).
 
 For each thread, look at the real code first (read the file, git diff, git log, grep). Don't guess.
+Follow the project's own patterns. Before you suggest or write code, find 1-2 places in the repo that already do
+the same kind of thing (same kind of view, form, template, JS, test) and do it their way: same helpers, names,
+structure, style. Name the example you followed in your reply (a goto: link). Only invent when the repo has nothing
+like it, and say so.
 Answer the LAST message of the thread.
 
 FIRST you only answer. Lin decides after reading, card by card:
@@ -136,13 +140,33 @@ Writing the reply:
         if (n == CoinCoinSettings.DEFAULT_AI_NAME) "" else "\nIn this plugin Lin calls you \"$n\". Answer to that name; you are still Claude underneath."
     }
 
+    /**
+     * The skill files from Settings → Tools → Coin-coin, read by the plugin and put in the rules: the AI follows
+     * them without having to find or load them. Missing files are skipped; each is capped so the command stays short.
+     */
+    private fun skillRules(basePath: String): String {
+        val paths = runCatching { CoinCoinSettings.get().state.skillPaths }.getOrNull().orEmpty()
+            .split(';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val parts = paths.mapNotNull { p ->
+            val f = java.io.File(p).let { if (it.isAbsolute) it else java.io.File(basePath, p) }
+            if (!f.isFile) return@mapNotNull null
+            val text = runCatching { f.readText() }.getOrNull()?.take(30_000) ?: return@mapNotNull null
+            "----- $p -----\n$text"
+        }
+        if (parts.isEmpty()) return ""
+        return "\n\nPROJECT SKILLS (given by Lin). Apply their conventions and checks in every reply and every edit you propose.\n" +
+            "Take only their rules about the code; for what you output and when you may change code, the rules above win\n" +
+            "(e.g. a review skill that \"never writes code\" still gives its conventions to your proposed edits).\n" +
+            parts.joinToString("\n")
+    }
+
     fun run(basePath: String, prompt: String, resumeSession: String?, indicator: ProgressIndicator): ClaudeResult {
         val cmd = GeneralCommandLine(findClaude())
             .withWorkDirectory(basePath)
             .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
             .withCharset(Charsets.UTF_8)
         cmd.addParameters("-p", "--output-format", "json", "--json-schema", SCHEMA.replace(Regex("\\s+"), " "),
-            "--append-system-prompt", RULES + nameRule(), "--allowedTools", READ_ONLY_TOOLS)
+            "--append-system-prompt", RULES + nameRule() + skillRules(basePath), "--allowedTools", READ_ONLY_TOOLS)
         if (resumeSession != null) cmd.addParameters("--resume", resumeSession)
 
         val handler = CapturingProcessHandler(cmd)

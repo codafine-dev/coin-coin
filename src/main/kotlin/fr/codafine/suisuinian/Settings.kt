@@ -35,6 +35,12 @@ class CoinCoinSettings : PersistentStateComponent<CoinCoinSettings.State> {
         var buddyPath: String = ""
         var buddySize: Int = 48
         var buddyEnabled: Boolean = true
+        /**
+         * Skill / convention files given to the AI on every Submit, separated by ";".
+         * Relative = from the project folder (e.g. .claude/skills/patch-review/SKILL.md), so one setting serves
+         * every project; a file a project doesn't have is skipped.
+         */
+        var skillPaths: String = ""
     }
 
     private var state = State()
@@ -60,6 +66,7 @@ class CoinCoinConfigurable : Configurable {
     private var size: JSpinner? = null
     private var enabled: JBCheckBox? = null
     private var preview: JBLabel? = null
+    private var skills: TextFieldWithBrowseButton? = null
 
     override fun getDisplayName() = "Coin-coin"
 
@@ -84,12 +91,25 @@ class CoinCoinConfigurable : Configurable {
         })
         sz.addChangeListener { refreshPreview() }
 
+        val sk = TextFieldWithBrowseButton().also { skills = it }
+        sk.text = s.skillPaths
+        sk.addActionListener {
+            val md = FileChooserDescriptor(true, false, false, false, false, false).withTitle("Choose a Skill File (SKILL.md)")
+            com.intellij.openapi.fileChooser.FileChooser.chooseFile(md, null, null) { f ->
+                sk.text = listOf(sk.text.trim(), f.path).filter { it.isNotEmpty() }.joinToString("; ")
+            }
+        }
+
         val row = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { add(pv); add(javax.swing.Box.createHorizontalStrut(12)); add(duck) }
         refreshPreview()
         return FormBuilder.createFormBuilder()
             .addLabeledComponent("AI name:", n)
             .addComponentToRightColumn(hint("Shown in threads, notifications and buttons, and told to the AI.<br>" +
                 "It is still Claude Code that answers. Empty = Claude."))
+            .addLabeledComponent("Skills:", sk)
+            .addComponentToRightColumn(hint("Files the AI reads on every Submit and follows (the project's conventions).<br>" +
+                "Several: separate with ;. Relative = from the project folder, e.g. <code>.claude/skills/patch-review/SKILL.md</code>.<br>" +
+                "A file a project doesn't have is skipped. … adds one more."))
             .addSeparator()
             .addComponent(on)
             .addLabeledComponent("Picture:", pic)
@@ -129,7 +149,8 @@ class CoinCoinConfigurable : Configurable {
         return (name?.text?.trim() ?: "") != s.aiName.trim() ||
             (picture?.text?.trim() ?: "") != s.buddyPath.trim() ||
             (size?.value as? Int ?: s.buddySize) != s.buddySize ||
-            (enabled?.isSelected ?: s.buddyEnabled) != s.buddyEnabled
+            (enabled?.isSelected ?: s.buddyEnabled) != s.buddyEnabled ||
+            (skills?.text?.trim() ?: "") != s.skillPaths.trim()
     }
 
     override fun apply() {
@@ -140,6 +161,7 @@ class CoinCoinConfigurable : Configurable {
         s.buddyPath = path
         s.buddySize = (size?.value as? Int) ?: s.buddySize
         s.buddyEnabled = enabled?.isSelected ?: s.buddyEnabled
+        s.skillPaths = skills?.text?.trim().orEmpty()
     }
 
     override fun reset() {
@@ -148,8 +170,9 @@ class CoinCoinConfigurable : Configurable {
         picture?.text = s.buddyPath
         size?.value = s.buddySize.coerceIn(24, 160)
         enabled?.isSelected = s.buddyEnabled
+        skills?.text = s.skillPaths
         refreshPreview()
     }
 
-    override fun disposeUIResources() { name = null; picture = null; size = null; enabled = null; preview = null }
+    override fun disposeUIResources() { name = null; picture = null; size = null; enabled = null; preview = null; skills = null }
 }
