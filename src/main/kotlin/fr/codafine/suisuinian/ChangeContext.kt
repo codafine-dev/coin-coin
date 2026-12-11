@@ -26,10 +26,13 @@ import com.intellij.openapi.wm.IdeFrame
  *
  * A commit without a Change-Id is known by its hash. Outside git, everything is shown.
  *
- * Threads must not get lost between computers, so the commit isn't the only key: a thread whose commit is
- * already shared (in HEAD's history below the branch: pushed, merged) is always shown, and so is a thread
- * whose commit can't be found (rewritten by an amend/rebase, or not fetched yet). Only a thread whose commit
- * is on another branch is hidden. See [shared].
+ * A thread with a Change-Id is shown only with that Change-Id: reset or pull another commit to review → its
+ * own threads, and the threads of the old change wait in threads.json, even when that change is merged or
+ * no longer on any branch. Show All Commits brings them back.
+ *
+ * A commit without a Change-Id is known only by its hash, which an amend or rebase changes. So for those
+ * threads only: already in HEAD's history (pushed, merged) or no longer found (rewritten) → always shown,
+ * or they would be lost. See [shared].
  */
 @Service(Service.Level.PROJECT)
 class ChangeContext(private val project: Project) {
@@ -51,7 +54,7 @@ class ChangeContext(private val project: Project) {
 
     val head: Change? get() = chain.firstOrNull()
 
-    /** Changes of the threads that are always shown: already in HEAD's history (shared), or not found in git. */
+    /** Hash-only changes (no Change-Id) whose threads are always shown: in HEAD's history, or rewritten. */
     @Volatile var shared: Set<String> = emptySet(); private set
 
     fun isVisible(t: ReviewThread): Boolean = when {
@@ -97,19 +100,16 @@ class ChangeContext(private val project: Project) {
     }
 
     /**
-     * Which changes of the stored threads stay visible whatever the scope (see the class comment).
-     * One or two git calls per change not in the branch; there are only a few. Runs on a pooled thread.
+     * Which hash-only changes stay visible whatever the scope (see the class comment). A Change-Id is never
+     * here: its threads show only with that Change-Id. One or two git calls per change. Runs on a pooled thread.
      */
     private fun readShared(chain: List<Change>): Set<String> {
         if (chain.isEmpty()) return emptySet()
         val inBranch = chain.map { it.changeId }.toSet()
-        val ids = ReviewStore.get(project).allThreads.mapNotNull { it.changeId }.distinct().filter { it !in inBranch }
+        val ids = ReviewStore.get(project).allThreads.mapNotNull { it.changeId }.distinct()
+            .filter { it !in inBranch && !CHANGE_ID_ONLY.matches(it) }
         return ids.filter { id ->
-            if (CHANGE_ID_ONLY.matches(id)) {
-                // Gerrit change: shared if a commit with this Change-Id is in HEAD's history; unknown → shown too.
-                val inHistory = git("log", "-n", "1", "--format=%H", "--fixed-strings", "--grep=Change-Id: $id", "HEAD")
-                inHistory == null || inHistory.isNotBlank() || git("log", "-n", "1", "--format=%H", "--all", "--fixed-strings", "--grep=Change-Id: $id").isNullOrBlank()
-            } else when (gitExit("merge-base", "--is-ancestor", id, "HEAD")) {
+            when (gitExit("merge-base", "--is-ancestor", id, "HEAD")) {
                 0 -> true                                                                 // pushed / merged: shared
                 1 -> git("branch", "-a", "--contains", id).isNullOrBlank()               // on no branch: rewritten → shown
                 else -> true                                                              // unknown commit → shown

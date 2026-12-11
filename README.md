@@ -119,6 +119,9 @@ commit's threads (often none). The others stay saved in `threads.json` and come 
 even after it was rebased or amended (same Change-Id).
 - **New commit on top**: comments written before `git commit` move to the new commit when it wrote their lines, so they stay.
 - **Push**: nothing is lost. HEAD is still the current commit, even when it equals upstream.
+- **Reset / pull another commit to review**: you see only its threads (often none). The old change's threads wait in
+  `threads.json`, even once it is merged or on no branch anymore. Only commits without a Change-Id (known by their
+  hash, which an amend changes) keep their threads visible once merged or rewritten, so they don't get lost.
 - The toolbar widens the view: **Show Whole Branch** (every commit in `upstream..HEAD`) or **Show All Commits** (every thread).
 
 The dock says which commit you're on and how many threads are hidden. It updates by itself on checkout, commit, amend
