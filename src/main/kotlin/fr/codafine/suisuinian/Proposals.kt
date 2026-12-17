@@ -49,8 +49,11 @@ object Proposals {
         return Result.success(out)
     }
 
+    /** True when every edit still fits its file (old text there exactly once). */
+    fun canApply(project: Project, edits: List<Edit>): Boolean = plan(project, Proposal("", edits)).isSuccess
+
     fun preview(project: Project, t: ReviewThread) {
-        val p = t.proposal ?: return
+        val p = t.proposal ?: t.preview?.let { Proposal("", PatchPreview.editsFor(t, null)) } ?: return
         val planned = plan(project, p).getOrElse { notify(project, "Can't preview: ${it.message}", NotificationType.WARNING); return }
         val f = DiffContentFactory.getInstance()
         val requests = planned.map { pl ->

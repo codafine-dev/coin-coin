@@ -13,6 +13,7 @@ data class ClaudeReply(
     val needsChoice: Boolean, val disagrees: Boolean, val worthNoting: Boolean, val edits: List<Edit>,
     val decision: String?,
     val options: List<String> = emptyList(),
+    val changeDecision: String? = null,
 )
 
 data class ClaudeResult(val replies: Map<String, ClaudeReply>, val sessionId: String?, val raw: String)
@@ -28,12 +29,13 @@ object ClaudeRunner {
           "kind":{"type":"string","enum":["explain","propose"]},
           "reply":{"type":"string"},
           "decision":{"type":"string"},
+          "change_decision":{"type":"string"},
           "options":{"type":"array","items":{"type":"string"}},
           "needs_choice":{"type":"boolean"},
           "disagrees":{"type":"boolean"},
           "worth_noting":{"type":"boolean"},
           "edits":{"type":"array","items":{"type":"object","properties":{
-            "file":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"}},
+            "file":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"option":{"type":"integer"}},
             "required":["file","old_string","new_string"]}}
         },"required":["id","kind","reply","decision"]}}},"required":["replies"]}"""
 
@@ -51,15 +53,20 @@ Answer the LAST message of the thread.
 
 FIRST you only answer. Lin decides after reading, card by card:
   Approve → you write the code;  Acknowledge → no change, the thread is closed.
-- kind = "explain" (the normal case, ALWAYS unless Lin approved): answer, explain, discuss. No edits.
-  If a change would fix it, say exactly what you would change (file, lines, how), so Lin can Approve it.
+- kind = "explain" (the normal case, ALWAYS unless Lin approved): answer, explain, discuss.
+  If a change would fix it, say what you would change, so Lin can Approve it, AND send the exact patch in "edits"
+  (same rules as for "propose" below). It is NOT applied: Lin sees it on the card as a diff, and Approve applies
+  exactly these edits, with no new round. Also set "change_decision" = the [DONE] line for when Lin approves.
+  No change to suggest → no edits.
   ONE Approve applies EVERYTHING you describe, so describe the complete change:
   * the same problem in other places (same pattern, other template / view) → include them in the change. Never leave
-    them as "only if you want": that costs Lin another round.
+    them as "only if you want": that costs Lin another round. Put them all in the edits too.
   * real alternatives (different ways, or a clear extra that changes behavior) → list them in "options", short labels
     in the thread's language, e.g. ["Seulement post_en_list.html", "post_en_list.html + landing.html"], and set
     needs_choice. Lin gets one Approve button per option. No options = one Approve for the whole change.
+    With options, give each edit its "option" number (1 = first option); an edit every option needs has no number.
 - kind = "propose": ONLY when the last message is Lin's approval ("Approved: change the code as you described…").
+  (This happens when the patch you showed no longer fits the file.)
   Then send the edits for exactly the change you described before (the chosen option, when it names one):
   old_string = text copied EXACTLY from the current file, long enough to appear only once;
   new_string = the replacement. Keep edits small. In "reply", say in 2-3 sentences what you changed.
@@ -69,7 +76,7 @@ FIRST you only answer. Lin decides after reading, card by card:
   It is written in the code above the lines, as a comment:
   For "explain": the line for when Lin acknowledges (no change): what was understood or decided, e.g.
     "Comportement voulu : le superuser voit tous les modes, couvert par test_news_superuser" → "# [ACK] 决定：…".
-  For "propose": what you changed and why, e.g. "« Lire la suite » dans un <p> pour qu'il passe à la ligne"
+  For "propose" (and change_decision): what you changed and why, e.g. "« Lire la suite » dans un <p> pour qu'il passe à la ligne"
     → "# [DONE] 决定：…".
 Marks (true/false):
 - needs_choice: you give Lin several options to pick from.
@@ -190,12 +197,14 @@ Writing the reply:
             ?: throw RuntimeException("Claude gave no structured answer: " + (json.get("result")?.asString?.take(300) ?: ""))
         val replies = structured.getAsJsonArray("replies").map { it.asJsonObject }.associate { r ->
             val edits = r.getAsJsonArray("edits")?.map { e -> e.asJsonObject.let {
-                Edit(it.get("file").asString, it.get("old_string").asString, it.get("new_string").asString) } } ?: emptyList()
+                Edit(it.get("file").asString, it.get("old_string").asString, it.get("new_string").asString,
+                    it.get("option")?.takeIf { o -> o.isJsonPrimitive }?.asInt) } } ?: emptyList()
             val id = r.get("id").asString
             id to ClaudeReply(id, r.get("kind")?.asString == "propose" && edits.isNotEmpty(), r.get("reply").asString,
                 r.bool("needs_choice"), r.bool("disagrees"), r.bool("worth_noting"), edits,
                 r.get("decision")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() },
-                r.getAsJsonArray("options")?.mapNotNull { o -> o.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() } } ?: emptyList())
+                r.getAsJsonArray("options")?.mapNotNull { o -> o.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() } } ?: emptyList(),
+                r.get("change_decision")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() })
         }
         return ClaudeResult(replies, session, stdout)
     }

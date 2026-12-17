@@ -169,6 +169,10 @@ class SubmitAction : AnAction() {
                             t.needsChoice = r.needsChoice; t.disagrees = r.disagrees
                             t.decision = r.decision
                             t.options = if (r.propose) emptyList() else r.options
+                            // An explanation with edits = the patch Approve would apply, shown on the card now.
+                            t.preview = if (!r.propose && r.edits.isNotEmpty()) r.edits else null
+                            t.changeDecision = if (t.preview != null) r.changeDecision else null
+                            t.chosenOption = null
                             t.worthNoting = t.worthNoting || r.worthNoting
                             if (r.propose) {
                                 t.proposal = Proposal(org.jsoup.Jsoup.parse(r.html).text().take(200), r.edits)

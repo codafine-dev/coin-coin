@@ -139,9 +139,16 @@ object ThreadHtml {
                 append("<div style='margin-top:8px;color:$statusHex'><b>Proposed change:</b> ${p.edits.size} edit(s) in ${ReplyRenderer.esc(files)}</div>")
             }
 
+            if (t.status == Status.EXPLAINED && !t.alreadyApproved())
+                append(PatchPreview.html(project, t, dark, text, link, muted))
+
             if (t.status == Status.EXPLAINED && t.alreadyApproved())
                 append("<div style='margin-top:8px;color:$muted'>Already approved, ${aiName()} says it's done: " +
                     "<b>Approve</b> closes it now with <code>[DONE] 决定：${ReplyRenderer.esc(Proposals.decisionOf(t))}</code></div>")
+            else if (t.status == Status.EXPLAINED && !t.preview.isNullOrEmpty())
+                append("<div style='margin-top:8px;color:$muted'><b>Approve</b> → this change is applied on Submit + <code># [DONE] 决定：" +
+                    "${ReplyRenderer.esc(t.changeDecision ?: Proposals.decisionOf(t))}</code><br>" +
+                    "<b>Acknowledge</b> → <code># [ACK] 决定：${ReplyRenderer.esc(Proposals.decisionOf(t))}</code></div>")
             else if (t.status == Status.EXPLAINED)
                 append("<div style='margin-top:8px;color:$muted'><b>Approve</b> → ${aiName()} writes the code + <code># [DONE] …</code><br>" +
                     "<b>Acknowledge</b> → <code># [ACK] 决定：${ReplyRenderer.esc(Proposals.decisionOf(t))}</code></div>")
@@ -154,7 +161,9 @@ object ThreadHtml {
                 val a = { cmd: String, label: String -> "<a href='$cmd:${t.id}' style='color:$link'>$label</a>" }
                 val strong = { cmd: String, label: String -> "<a href='$cmd:${t.id}' style='color:$statusHex'><b>$label</b></a>" }
                 val items = mutableListOf<String>()
-                val queuedLabel = t.queued?.label ?: if (t.autoApply && t.status == Status.WAITING && !t.busy)
+                val queuedLabel = (if (t.queued == Queued.APPROVE && t.status == Status.EXPLAINED)
+                    "Approve" + (t.chosenOption?.let { n -> t.options.getOrNull(n - 1)?.let { " ($n. $it)" } } ?: "") + " → the change shown + # [DONE]"
+                    else t.queued?.label) ?: if (t.autoApply && t.status == Status.WAITING && !t.busy)
                     "Approve" + (t.messages.lastOrNull()?.text?.substringAfter("— ", "")?.removeSuffix("!")?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "") +
                         " → ${aiName()} writes the code + # [DONE]" else null
                 if (queuedLabel != null) {
@@ -166,6 +175,8 @@ object ThreadHtml {
                         if (t.options.isEmpty()) items += strong("fixit", "✔ Approve")
                         else t.options.take(6).forEachIndexed { i, o -> items += strong("fixit${i + 1}", "✔ ${i + 1}. ${ReplyRenderer.esc(o)}") }
                         items += strong("ack", "Acknowledge")
+                        // PyCharm's diff window, whole file. Only for a single change: options can't apply together.
+                        if (!t.preview.isNullOrEmpty() && t.options.isEmpty()) items += a("preview", "Preview change")
                     }
                     Status.PROPOSED -> { items += strong("approve", "✔ Approve"); items += a("preview", "Preview change"); items += a("reject", "✗ Reject…") }
                     // Approve = "I agree with the change, keep it" → your [DONE], closed. Acknowledge = seen → your [ACK], closed.

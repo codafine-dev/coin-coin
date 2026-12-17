@@ -34,7 +34,7 @@ object ThreadMerge {
             if (rt.id in l) continue
             val bt = b[rt.id]
             if (bt != null && same(bt, rt)) continue      // deleted here, untouched there
-            out += rt.copy(busy = false, queued = null); fromRemote++
+            out += rt.copy(busy = false, queued = null, chosenOption = null); fromRemote++
         }
         return Result(out, fromRemote)
     }
@@ -46,10 +46,10 @@ object ThreadMerge {
         // Local order first, then the remote-only messages; a stable sort by time puts them in place.
         val messages = (l.messages + r.messages).filter { seen.add(key(it)) }.sortedBy { it.time }.toMutableList()
         val newer = if ((r.messages.maxOfOrNull { it.time } ?: "") > (l.messages.maxOfOrNull { it.time } ?: "")) r else l
-        return newer.copy(messages = messages, busy = l.busy, queued = l.queued,
+        return newer.copy(messages = messages, busy = l.busy, queued = l.queued, chosenOption = l.chosenOption,
             noted = l.noted || r.noted, worthNoting = l.worthNoting || r.worthNoting)
     }
 
-    private fun json(t: ReviewThread) = ReviewStore.gson.toJson(t.copy(busy = false, queued = null))
+    private fun json(t: ReviewThread) = ReviewStore.gson.toJson(t.copy(busy = false, queued = null, chosenOption = null))
     private fun same(a: ReviewThread, b: ReviewThread) = json(a) == json(b)
 }

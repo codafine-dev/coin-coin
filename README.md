@@ -37,10 +37,14 @@ Gray is only for resolved. Replying always goes back to 🟡. Rejecting goes bac
 **and writes `# [DONE] 决定：…` above the code** (one Ctrl+Z for both) → ⚫ right away: no **Resolved** click.
 **Choose card by card, then Submit once.** A click on a card only records your choice (⏳ on the card, **undo** to take it
 back). **Submit** then does everything: your choices first, then Claude answers every 🟡 thread.
-- On the first Submit, Claude **only answers** (🟣). If a change would fix it, it says exactly what it would change.
+- On the first Submit, Claude **only answers** (🟣). If a change would fix it, it says what it would change **and the
+  card shows the exact patch** under the reply: lines taken out on red, lines put in on green, with the file's line
+  numbers (one block per option when there are options). Nothing is applied yet. **Preview change** opens it in PyCharm's diff.
 - One Approve = the whole change Claude described (the same fix in other places included). When there are real
   alternatives, Claude lists them and you get one **✔ 1. …**, **✔ 2. …** button per option.
-- 🟣 **✔ Approve** → on Submit, Claude writes the code and `# [DONE] 决定：…` above it → ⚫. Your click is the approval.
+- 🟣 **✔ Approve** → on Submit, **the patch you saw** is applied as it is, with `# [DONE] 决定：…` above it → ⚫. No new
+  round with Claude. If the code moved since and the patch no longer fits, Claude writes a fresh one in the same Submit.
+  Your click is the approval.
   If Claude answers that it's already done (another thread's patch), the thread closes with your [DONE].
   If the patch can't be applied (the code moved), it stays 🟠 for you.
 - 🟣 **Acknowledge** → on Submit, `# [ACK] 决定：…` goes above the code, no change → ⚫.

@@ -31,8 +31,14 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
             // You already approved and Claude answered without a patch ("already done"): close it now with
             // your [DONE], don't send the same request again.
             if (choice == null && t.alreadyApproved()) { closeApproved(project, t); DockFocus.toTop(project); return true }
-            val text = if (choice != null) "Approved: change the code as you described — option $n: $choice!"
-                else "Approved: change the code as you described!"
+            // The card already shows the patch: Approve applies exactly that at Submit, no new round with the AI.
+            if (PatchPreview.editsFor(t, n).isNotEmpty()) {
+                CodeEdits.removeDecisionAbove(project, t)
+                DockFocus.toTop(project)
+                store.update(id) { it.queued = Queued.APPROVE; it.chosenOption = n }
+                return true
+            }
+            val text = approvalText(n, choice)
             // 🟣 → 🟡 "I agree, change it". Sent at the next Submit. The click IS the approval: the patch is applied
             // when it comes back (🟢 + Claude's [DONE]). If it can't be applied, it stays 🟠 for you.
             CodeEdits.removeDecisionAbove(project, t)
@@ -75,7 +81,7 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
                 }
             }
         }
-        "unqueue" -> store.update(id) { it.queued = null; if (it.autoApply && it.status == Status.WAITING) undoFix(it) }
+        "unqueue" -> store.update(id) { it.queued = null; it.chosenOption = null; if (it.autoApply && it.status == Status.WAITING) undoFix(it) }
         "preview" -> Proposals.preview(project, t)
         "approve" -> { DockFocus.toTop(project); store.update(id) { it.queued = Queued.APPROVE } }
         "reject" -> {
@@ -145,6 +151,36 @@ fun closeApproved(project: Project, t: ReviewThread) {
     }
 }
 
+private fun approvalText(n: Int?, choice: String?) =
+    if (choice != null) "Approved: change the code as you described — option $n: $choice!"
+    else "Approved: change the code as you described!"
+
+/**
+ * 🟣 Approve of the patch shown on the card. It still fits the file → applied now, with the [DONE] line Claude
+ * gave for it. It doesn't fit any more (the code moved) → the old way: back to 🟡, Claude sends a fresh patch
+ * in this Submit and it is applied as soon as it comes.
+ */
+private fun approvePreview(project: Project, t: ReviewThread) {
+    val n = t.chosenOption
+    val edits = PatchPreview.editsFor(t, n)
+    val choice = n?.let { t.options.getOrNull(it - 1) }
+    val store = ReviewStore.get(project)
+    if (edits.isNotEmpty() && Proposals.canApply(project, edits)) {
+        store.update(t.id) {
+            it.messages += Message("Lin", approvalText(n, choice), kind = AuthorKind.ME, type = MsgType.APPROVE)
+            it.proposal = Proposal(choice ?: org.jsoup.Jsoup.parse(it.messages.last { m -> m.authorKind == AuthorKind.AI }.text).text().take(200), edits)
+            it.decision = it.changeDecision ?: it.decision
+            it.status = Status.PROPOSED
+            it.preview = null; it.chosenOption = null
+        }
+        store.find(t.id)?.let { Proposals.approve(project, it) }
+    } else store.update(t.id) {
+        it.messages += Message("Lin", approvalText(n, choice), kind = AuthorKind.ME, type = MsgType.APPROVE)
+        it.status = Status.WAITING; it.proposal = null; it.lastError = null; it.autoApply = true
+        it.preview = null; it.chosenOption = null
+    }
+}
+
 /** "Approve" taken back before Submit: back to 🟣, the request message removed. */
 private fun undoFix(t: ReviewThread) {
     if (t.messages.lastOrNull()?.type == MsgType.APPROVE) t.messages.removeAt(t.messages.size - 1)
@@ -162,7 +198,11 @@ fun applyQueued(project: Project): Int {
         val fresh = store.find(t.id) ?: continue
         when (q) {
             Queued.ACK -> if (fresh.status == Status.EXPLAINED) applyAck(project, fresh)
-            Queued.APPROVE -> if (fresh.status == Status.PROPOSED) Proposals.approve(project, fresh)
+            Queued.APPROVE -> when (fresh.status) {
+                Status.PROPOSED -> Proposals.approve(project, fresh)
+                Status.EXPLAINED -> approvePreview(project, fresh)
+                else -> {}
+            }
             Queued.OK -> if (fresh.status == Status.CHANGED) store.update(t.id) {
                 it.messages += Message("Lin", "Looks good.", kind = AuthorKind.ME, type = MsgType.COMMENT)
                 it.status = Status.RESOLVED

@@ -53,8 +53,11 @@ data class Message(
     }
 }
 
-/** One change the AI wants to make: replace [oldString] (must appear exactly once) with [newString]. */
-data class Edit(val file: String, val oldString: String, val newString: String)
+/**
+ * One change the AI wants to make: replace [oldString] (must appear exactly once) with [newString].
+ * [option] = which of the thread's options it belongs to (1-based); null = the single change, or common to every option.
+ */
+data class Edit(val file: String, val oldString: String, val newString: String, val option: Int? = null)
 
 data class Proposal(val summary: String, val edits: List<Edit>)
 
@@ -79,6 +82,9 @@ data class ReviewThread(
     var queued: Queued? = null,         // your choice on the card, done at the next Submit
     var autoApply: Boolean = false,     // "Approve" on 🟣: apply Claude's patch as soon as it comes
     var options: List<String> = emptyList(),   // real alternatives Claude offers: one Approve button each
+    var preview: List<Edit>? = null,    // 🟣 the exact patch Approve would apply, shown on the card before you approve
+    var changeDecision: String? = null, // the # [DONE] 决定：… line if you approve the preview
+    var chosenOption: Int? = null,      // the option you approved (queued with Queued.APPROVE on a 🟣 card)
     var decision: String? = null,       // the AI's one-line summary, written as # [DONE]/[ACK] 决定：…
     var commitTag: String? = null,      // "ssn-<id>", put in the commit message
     var gerritId: String? = null,       // to join imported replies (in_reply_to)
