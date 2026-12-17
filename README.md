@@ -131,6 +131,10 @@ message: the Change-Id already ties threads and commit together.
 ### Finish and clean up
 - Claude writes the decisions (`# [DONE] 决定：…` on Approve, `# [ACK] 决定：…` when you click Acknowledge). Longer ones continue on
   lines like `#   more text` (prefix + 2 spaces).
+- An approved patch gets the same `[DONE]` above **every block it changed**, in every file, not only above the
+  thread's code. So any changed line tells you which decision made it. Edits on lines next to each other share one
+  `[DONE]`. When you reply to the thread again, all its `[DONE]`s come out of the code.
+- A `[DONE]` written by another thread doesn't block a proposal any more: the edit skips it and keeps it in place.
 - **Clean Up [DONE] / [ACK]…**: deletes those blocks only (never normal comments), current file or whole project,
   in one command (one Ctrl+Z). Git stays yours: commit with the decisions first, then the cleaned version.
 

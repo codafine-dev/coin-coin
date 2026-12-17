@@ -20,7 +20,7 @@ import com.intellij.openapi.project.Project
  * "Preview" opens PyCharm's own diff window.
  */
 object Proposals {
-    private data class Planned(val rel: String, val doc: Document, val before: String, val after: String)
+    private data class Planned(val rel: String, val doc: Document, val before: String, val after: String, val ops: List<EditMatch.Op>)
 
     private fun codeAlreadyChanged(project: Project, p: Proposal): Boolean =
         alreadyApplied(p.edits) { rel -> CodeEdits.document(project, rel)?.text }
@@ -43,14 +43,8 @@ object Proposals {
         val out = mutableListOf<Planned>()
         for ((rel, edits) in byFile) {
             val doc = CodeEdits.document(project, rel) ?: return Result.failure(Exception("file not found: $rel"))
-            var text = doc.text
-            for (e in edits) {
-                val first = text.indexOf(e.oldString)
-                if (e.oldString.isEmpty() || first < 0) return Result.failure(Exception("$rel: the code to replace is not there any more"))
-                if (text.indexOf(e.oldString, first + 1) >= 0) return Result.failure(Exception("$rel: the code to replace appears more than once"))
-                text = text.substring(0, first) + e.newString + text.substring(first + e.oldString.length)
-            }
-            out += Planned(rel, doc, doc.text, text)
+            val (ops, after) = EditMatch.planFile(doc.text, edits).getOrElse { return Result.failure(Exception("$rel: ${it.message}")) }
+            out += Planned(rel, doc, doc.text, after, ops)
         }
         return Result.success(out)
     }
@@ -92,57 +86,52 @@ object Proposals {
         }
         val tag = "ssn-${t.id}"
         val decision = decisionOf(t)
-        data class Range(val rel: String, var l1: Int, var l2: Int)
-        val ranges = mutableListOf<Range>()
-        var doneAt: Pair<String, Int>? = null       // where the [DONE] block went (1-based line of the block)
-        var inserted = 0
+        // Every [DONE] written: file, 1-based line where the block went, lines inserted.
+        data class Put(val rel: String, val line: Int, val n: Int)
+        val puts = mutableListOf<Put>()
         var newCode: String? = null
         var newStart = t.startLine
         var newEnd = t.endLine
         WriteCommandAction.runWriteCommandAction(project, "Coin-coin: apply $tag", null, {
             // Replace in place (not setText) so caret, folding and markers survive.
-            for (pl in planned) for (e in p.edits.filter { it.file == pl.rel }) {
-                val at = pl.doc.text.indexOf(e.oldString)
-                if (at >= 0) pl.doc.replaceString(at, at + e.oldString.length, e.newString)
-            }
-            // Where did each edit land? (after all of them, so the lines are final)
-            for (pl in planned) for (e in p.edits.filter { it.file == pl.rel }) {
-                val at = pl.doc.text.indexOf(e.newString).takeIf { it >= 0 && e.newString.isNotEmpty() } ?: continue
-                ranges += Range(pl.rel, pl.doc.getLineNumber(at) + 1, pl.doc.getLineNumber(at + e.newString.length) + 1)
-            }
-            // The thread now points at the changed code. The [DONE] goes right above it:
-            // edits in the thread's file → above them; else the thread's lines if still there; else above the first edit.
-            val own = ranges.filter { it.rel == t.file }
-            val target: Pair<String, Int>? = when {
-                own.isNotEmpty() -> { newStart = own.minOf { it.l1 }; newEnd = own.maxOf { it.l2 }; t.file to newStart }
-                !t.stale && t.startLine > 0 -> t.file to t.startLine
-                else -> ranges.firstOrNull()?.let { it.rel to it.l1 }
-            }
-            if (target != null) {
-                val doc = CodeEdits.document(project, target.first)
-                val vf = CodeEdits.vfile(project, target.first)
-                if (doc != null && vf != null && target.second in 1..doc.lineCount) {
-                    inserted = CodeEdits.insertDecisionRaw(doc, vf, target.second, "DONE", decision)
-                    doneAt = target
-                    ranges.filter { it.rel == target.first && it.l1 >= target.second }.forEach { it.l1 += inserted; it.l2 += inserted }
-                }
+            // The ops were computed one after the other, so they apply in the same order.
+            for (pl in planned) for (op in pl.ops) pl.doc.replaceString(op.start, op.end, op.replacement)
+            // A [DONE] above EVERY changed block, in every file: reading any changed line later,
+            // you see which decision made it. Plus one above the thread's own code when no edit is there.
+            val blocks = planned.associate { pl -> pl.rel to ChangedBlocks.lineBlocks(pl.doc.text, ChangedBlocks.finalRanges(pl.ops)) }
+            val own = blocks[t.file].orEmpty()
+            if (own.isNotEmpty()) { newStart = own.first().first; newEnd = own.last().second }
+            val targets = blocks.flatMap { (rel, bs) -> bs.map { rel to it.first } }.toMutableList()
+            if (own.isEmpty() && !t.stale && t.startLine > 0) targets.add(0, t.file to t.startLine)
+            // Bottom-up in each file, so the lines still to do don't move.
+            for ((rel, line) in targets.sortedWith(compareBy<Pair<String, Int>> { it.first }.thenByDescending { it.second })) {
+                val doc = CodeEdits.document(project, rel) ?: continue
+                val vf = CodeEdits.vfile(project, rel) ?: continue
+                if (line !in 1..doc.lineCount) continue
+                puts += Put(rel, line, CodeEdits.insertDecisionRaw(doc, vf, line, "DONE", decision))
             }
             if (own.isNotEmpty() || (!t.stale && t.startLine > 0)) {
-                val shift = if (doneAt?.first == t.file) inserted else 0
                 val doc = CodeEdits.document(project, t.file)
                 if (doc != null) {
-                    newStart += shift; newEnd += shift
+                    // A block inserted at line X pushes every line >= X down.
+                    val shiftOf = { l: Int -> puts.filter { it.rel == t.file && it.line <= l }.sumOf { it.n } }
+                    newStart += shiftOf(newStart); newEnd += shiftOf(newEnd)
                     newEnd = newEnd.coerceIn(newStart, doc.lineCount)
                     newCode = doc.getText(com.intellij.openapi.util.TextRange(doc.getLineStartOffset(newStart - 1), doc.getLineEndOffset(newEnd - 1)))
                 }
             }
         })
-        // Other threads below the [DONE] block move down with it.
-        doneAt?.let { (rel, line) ->
-            ReviewStore.get(project).updateAll { list ->
-                list.filter { it.id != t.id && it.file == rel && it.startLine >= line }.forEach { it.startLine += inserted; it.endLine += inserted }
+        // Other threads below a [DONE] block move down with it.
+        if (puts.isNotEmpty()) ReviewStore.get(project).updateAll { list ->
+            for (o in list) if (o.id != t.id) {
+                val n = puts.filter { it.rel == o.file && it.line <= o.startLine }.sumOf { it.n }
+                o.startLine += n; o.endLine += n
             }
         }
+        // Final place of each block (the later inserts in the same file pushed the earlier ones down).
+        val places = puts.map { p -> p.rel to p.line + puts.filter { it.rel == p.rel && it.line < p.line }.sumOf { it.n } }
+            .sortedWith(compareBy({ it.first != t.file }, { it.first }, { it.second }))
+            .map { (rel, line) -> "$rel:$line" }
         ReviewStore.get(project).update(t.id) {
             // Before / After of each edit (so you see what you agreed to), in Claude's bubble right after its proposal.
             // Then your [DONE] closes the thread: no "Applied …" note, the [DONE] says what changed.
@@ -152,12 +141,12 @@ object Proposals {
                 val proposalAt = it.messages.indexOfLast { m -> m.type == MsgType.PROPOSAL }
                 if (proposalAt >= 0) it.messages.add(proposalAt + 1, change) else it.messages += change
             }
-            it.signDone(decision, doneAt?.let { (rel, line) -> "$rel:$line" })
+            it.signDone(decision, places.firstOrNull(), places.drop(1))
             it.status = Status.RESOLVED
             it.proposal = null
             if (newCode != null) { it.startLine = newStart; it.endLine = newEnd; it.code = newCode!!; it.stale = false }
         }
-        if (doneAt == null) notify(project, "Applied, but the [DONE] couldn't be written in the code.", NotificationType.WARNING)
+        if (puts.isEmpty()) notify(project, "Applied, but the [DONE] couldn't be written in the code.", NotificationType.WARNING)
     }
 
     fun reject(project: Project, t: ReviewThread, reason: String) {

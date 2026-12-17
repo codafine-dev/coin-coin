@@ -70,7 +70,7 @@ fun handleCommonLink(project: Project, cmd: String, id: String): Boolean {
                     // The [DONE] Claude wrote when it changed the code becomes yours (same text, same place).
                     val claudeDone = it.messages.indexOfLast { m -> m.type == MsgType.DONE && m.authorKind == AuthorKind.AI }
                     val old = if (claudeDone >= 0) it.messages.removeAt(claudeDone) else null
-                    it.signDone(old?.text?.substringAfter("决定：", "")?.takeIf { d -> d.isNotBlank() } ?: Proposals.decisionOf(it), old?.at)
+                    it.signDone(old?.text?.substringAfter("决定：", "")?.takeIf { d -> d.isNotBlank() } ?: Proposals.decisionOf(it), old?.at, old?.also.orEmpty())
                     it.status = Status.RESOLVED; it.queued = null
                 }
             }
@@ -114,8 +114,9 @@ fun applyAck(project: Project, t: ReviewThread) {
  * Your Approve becomes your own "[DONE] 决定：…" line, the last message of the thread: the conversation ends there.
  * Replaces the pending "Approved: …" request if it's still your last word, else adds the line.
  */
-fun ReviewThread.signDone(decision: String, at: String?) {
-    val line = Message("Lin", "[DONE] 决定：$decision", kind = AuthorKind.ME, type = MsgType.DONE, at = at)
+fun ReviewThread.signDone(decision: String, at: String?, also: List<String> = emptyList()) {
+    val line = Message("Lin", "[DONE] 决定：$decision", kind = AuthorKind.ME, type = MsgType.DONE, at = at,
+        also = also.ifEmpty { null })
     val i = messages.indexOfLast { it.authorKind == AuthorKind.ME && it.type == MsgType.APPROVE }
     if (i >= 0 && messages.drop(i + 1).none { it.authorKind == AuthorKind.ME }) {
         messages.removeAt(i); messages += line

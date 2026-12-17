@@ -106,6 +106,23 @@ object CodeEdits {
         return null
     }
 
+    /**
+     * For each line: true when it is part of a `[DONE]`/`[ACK]` block (the marker line or one of
+     * its continuation lines). Same rules as [findMarkers], on plain text.
+     */
+    fun markerLineFlags(ls: List<String>): BooleanArray {
+        val out = BooleanArray(ls.size)
+        var i = 0
+        while (i < ls.size) {
+            if (MARKER.find(ls[i]) == null) { i++; continue }
+            out[i] = true
+            var j = i
+            while (j + 1 < ls.size && MARKER.find(ls[j + 1]) == null && continuation(ls[j + 1]) != null) { j++; out[j] = true }
+            i = j + 1
+        }
+        return out
+    }
+
     private fun clean(s: String, prefix: String) = s.trim().removeSuffix(when (prefix) {
         "<!--" -> "-->"; "{#" -> "#}"; "/*" -> "*/"; else -> "" }).trim()
 
@@ -180,6 +197,7 @@ object CodeEdits {
     }
 
     fun removeDecisionAbove(project: Project, t: ReviewThread): Int {
+        removeDecisionElsewhere(project, t)
         val doc = document(project, t.file) ?: return 0
         val vf = vfile(project, t.file) ?: return 0
         val block = findMarkers(doc, vf).find { it.lastLine == t.startLine - 2 } ?: return 0
@@ -190,6 +208,33 @@ object CodeEdits {
         })
         shiftBelow(project, t.file, t.startLine, -n)
         return n
+    }
+
+    /**
+     * The same [DONE] was also written above the other changed blocks (Message.also). Removes those too,
+     * but only a block with exactly this decision, the nearest to where it was written (lines move).
+     */
+    private fun removeDecisionElsewhere(project: Project, t: ReviewThread) {
+        val done = t.messages.lastOrNull { it.type == MsgType.DONE } ?: return
+        val places = done.also.orEmpty()
+        if (places.isEmpty()) return
+        val decision = done.text.substringAfter("决定：", "").trim()
+        if (decision.isEmpty()) return
+        val norm = { s: String -> s.lines().joinToString(" ") { it.trim() }.trim() }
+        for ((rel, items) in places.mapNotNull { p -> p.substringBeforeLast(':').let { r -> p.substringAfterLast(':').toIntOrNull()?.let { r to it } } }.groupBy { it.first }) {
+            val doc = document(project, rel) ?: continue
+            val vf = vfile(project, rel) ?: continue
+            val candidates = findMarkers(doc, vf).filter { b -> b.kind == "DONE" && norm(b.text.substringAfter("决定：", "")) == norm(decision) }.toMutableList()
+            val chosen = items.mapNotNull { (_, line) ->
+                candidates.minByOrNull { kotlin.math.abs(it.firstLine + 1 - line) }?.also { candidates.remove(it) }
+            }
+            if (chosen.isEmpty()) continue
+            WriteCommandAction.runWriteCommandAction(project, "Coin-coin: remove [DONE]", null, {
+                for (b in chosen.sortedByDescending { it.firstLine })
+                    doc.deleteString(doc.getLineStartOffset(b.firstLine), doc.getLineStartOffset(b.lastLine + 1))
+            })
+            for (b in chosen.sortedByDescending { it.firstLine }) shiftBelow(project, rel, b.firstLine + 1, -(b.lastLine - b.firstLine + 1))
+        }
     }
 
     // ---------------------------------------------------------------- finding and cleaning

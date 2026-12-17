@@ -20,6 +20,7 @@
         <editorFactoryListener implementation="fr.codafine.suisuinian.GutterMarkers$EditorListener"/>
         <editorFactoryListener implementation="fr.codafine.suisuinian.BuddyEditorListener"/>
         <notificationGroup id="SuiSuiNian" displayType="BALLOON"/>
+        <notificationGroup id="SuiSuiNian.Sticky" displayType="STICKY_BALLOON"/>
         <applicationConfigurable parentId="tools" instance="fr.codafine.suisuinian.CoinCoinConfigurable"
                                  id="fr.codafine.suisuinian.settings" displayName="Coin-coin"/>
         <fileEditorProvider implementation="fr.codafine.suisuinian.SideBySideProvider"/>

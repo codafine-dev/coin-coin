@@ -43,6 +43,7 @@ data class Message(
     val kind: AuthorKind? = null,       // null in old files → guessed from author
     val type: MsgType? = null,
     val at: String? = null,             // "path:line" where this [DONE]/[ACK] sits in the code
+    val also: List<String>? = null,     // the same [DONE] above the other changed blocks ("path:line")
 ) {
     val authorKind: AuthorKind get() = kind ?: if (author.equals("lin", true)) AuthorKind.ME else AuthorKind.AI
     val displayName: String get() = when {

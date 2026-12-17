@@ -22,8 +22,11 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.wm.ToolWindowManager
 import java.awt.datatransfer.StringSelection
 
+// Warnings and errors stay on screen until closed: a "Can't apply" that fades away
+// looks like an Approve that did nothing.
 fun notify(project: Project, text: String, type: NotificationType = NotificationType.INFORMATION) =
-    NotificationGroupManager.getInstance().getNotificationGroup("SuiSuiNian")
+    NotificationGroupManager.getInstance()
+        .getNotificationGroup(if (type == NotificationType.INFORMATION) "SuiSuiNian" else "SuiSuiNian.Sticky")
         .createNotification(text, type).notify(project)
 
 fun relativePath(project: Project, file: VirtualFile): String {
