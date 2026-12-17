@@ -41,6 +41,12 @@ class CoinCoinSettings : PersistentStateComponent<CoinCoinSettings.State> {
          * every project; a file a project doesn't have is skipped.
          */
         var skillPaths: String = ""
+        /**
+         * Copy Review Prompt compares your work with one of these branches, separated by ";": the one closest to
+         * your commit (fewest commits between it and HEAD) wins, the first listed on a tie. A branch the project
+         * doesn't have is skipped (a project without recette → origin/main).
+         */
+        var reviewBase: String = DEFAULT_REVIEW_BASE
     }
 
     private var state = State()
@@ -49,6 +55,7 @@ class CoinCoinSettings : PersistentStateComponent<CoinCoinSettings.State> {
 
     companion object {
         const val DEFAULT_AI_NAME = "Claude"
+        const val DEFAULT_REVIEW_BASE = "origin/recette; origin/refonte; origin/master; origin/main"
         fun get(): CoinCoinSettings = ApplicationManager.getApplication().getService(CoinCoinSettings::class.java)
     }
 }
@@ -67,6 +74,7 @@ class CoinCoinConfigurable : Configurable {
     private var enabled: JBCheckBox? = null
     private var preview: JBLabel? = null
     private var skills: TextFieldWithBrowseButton? = null
+    private var reviewBase: JBTextField? = null
 
     override fun getDisplayName() = "Coin-coin"
 
@@ -100,6 +108,8 @@ class CoinCoinConfigurable : Configurable {
             }
         }
 
+        val rb = JBTextField(s.reviewBase, 30).also { reviewBase = it }
+
         val row = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply { add(pv); add(javax.swing.Box.createHorizontalStrut(12)); add(duck) }
         refreshPreview()
         return FormBuilder.createFormBuilder()
@@ -110,6 +120,9 @@ class CoinCoinConfigurable : Configurable {
             .addComponentToRightColumn(hint("Files the AI reads on every Submit and follows (the project's conventions).<br>" +
                 "Several: separate with ;. Relative = from the project folder, e.g. <code>.claude/skills/patch-review/SKILL.md</code>.<br>" +
                 "A file a project doesn't have is skipped. … adds one more."))
+            .addLabeledComponent("Review against:", rb)
+            .addComponentToRightColumn(hint("Copy Review Prompt sends your work compared with one of these branches: your commits since it,<br>" +
+                "plus what you haven't committed yet. Separate with ;. The branch closest to your commit wins (the first one on a tie)."))
             .addSeparator()
             .addComponent(on)
             .addLabeledComponent("Picture:", pic)
@@ -150,7 +163,8 @@ class CoinCoinConfigurable : Configurable {
             (picture?.text?.trim() ?: "") != s.buddyPath.trim() ||
             (size?.value as? Int ?: s.buddySize) != s.buddySize ||
             (enabled?.isSelected ?: s.buddyEnabled) != s.buddyEnabled ||
-            (skills?.text?.trim() ?: "") != s.skillPaths.trim()
+            (skills?.text?.trim() ?: "") != s.skillPaths.trim() ||
+            (reviewBase?.text?.trim() ?: "") != s.reviewBase.trim()
     }
 
     override fun apply() {
@@ -162,6 +176,7 @@ class CoinCoinConfigurable : Configurable {
         s.buddySize = (size?.value as? Int) ?: s.buddySize
         s.buddyEnabled = enabled?.isSelected ?: s.buddyEnabled
         s.skillPaths = skills?.text?.trim().orEmpty()
+        s.reviewBase = reviewBase?.text?.trim()?.ifEmpty { CoinCoinSettings.DEFAULT_REVIEW_BASE } ?: CoinCoinSettings.DEFAULT_REVIEW_BASE
     }
 
     override fun reset() {
@@ -171,8 +186,9 @@ class CoinCoinConfigurable : Configurable {
         size?.value = s.buddySize.coerceIn(24, 160)
         enabled?.isSelected = s.buddyEnabled
         skills?.text = s.skillPaths
+        reviewBase?.text = s.reviewBase
         refreshPreview()
     }
 
-    override fun disposeUIResources() { name = null; picture = null; size = null; enabled = null; preview = null; skills = null }
+    override fun disposeUIResources() { name = null; picture = null; size = null; enabled = null; preview = null; skills = null; reviewBase = null }
 }

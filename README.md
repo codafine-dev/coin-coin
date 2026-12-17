@@ -20,6 +20,10 @@ while you keep reading.
    Lines you only want Claude to *see* (a similar function, a rule): right-click → **Add Reference (No Reply)…**.
    They show as 📌 and go with every Submit as context. Claude never replies to them.
 2. Press **Submit** (`Ctrl+Alt+Shift+S`). Claude reads the repo (read-only) and answers every 🟡 thread.
+   Claude also checks **the code you wrote since the last Submit** (the first time: since the review branch, see
+   *Review against*). Code that's fine → nothing. Code that should change → a new 🟣 thread on your lines, with the
+   patch shown: Approve / Acknowledge as usual. Submit works even with no thread waiting, just to check your code.
+   (Coin-coin keeps a git snapshot of your files for this; your index and your files are never touched.)
 3. Handle each thread, then clean up.
 
 ### Colors = who moves next
@@ -153,8 +157,11 @@ You edit the text, then it goes under `## Notes from Coin-coin reviews` (one Ctr
 - Another AI: one comment per line, `path:start-end | ? or ! | text`. Name = the AI (default Claude).
 
 ### Review prompt for another AI
-**Copy Review Prompt**: the branch diff (`git diff origin/master...HEAD`), `CLAUDE.md`, the decisions already taken,
-and the exact output format above, so the answer imports straight back.
+**Copy Review Prompt**: your work, `CLAUDE.md`, the decisions already taken, and the exact output format above,
+so the answer imports straight back. "Your work" = your commits since the review branch + what isn't committed yet
+(new files too). The review branch is set in **Settings → Tools → Coin-coin → Review against**
+(default `origin/recette; origin/refonte; origin/master; origin/main`): the one closest to your commit wins, the
+first listed on a tie, and a branch the project doesn't have is skipped. Never the whole history since master.
 Put your own base template (e.g. Gerrit's review prompt) in `.suisuinian/review-template.md`.
 
 All actions are also in **Tools → Coin-coin**. Threads are saved in `.suisuinian/threads.json`.

@@ -57,18 +57,34 @@ news/views.py:97 | ! | Superusers get every display mode; add a comment or a tes
         }
     }
 
-    /** `git diff origin/master...HEAD` (or main), else the uncommitted changes. */
+    /**
+     * Your work compared with the review branch (Settings → Coin-coin → Review against): of origin/recette,
+     * origin/refonte…, the one closest to your commit (fewest commits between it and HEAD; first listed on a tie).
+     * The diff = your commits since that branch AND what isn't committed yet (tracked changes + new files).
+     * Never the whole history since master: that is hundreds of commits that aren't yours to review.
+     */
     private fun diff(base: String): Pair<String, String> {
-        for (b in listOf("origin/master", "origin/main")) {
-            val out = git(base, "diff", "$b...HEAD") ?: continue
-            if (out.isNotBlank()) return "git diff $b...HEAD" to out
-        }
-        return "git diff HEAD" to (git(base, "diff", "HEAD") ?: "")
+        val (label, from) = reviewBase(base)
+        val tracked = git(base, "diff", from).orEmpty()
+        val untracked = git(base, "ls-files", "--others", "--exclude-standard").orEmpty().lines().filter { it.isNotBlank() }
+            .take(50).mapNotNull { f -> git(base, "diff", "--no-index", "--", "/dev/null", f, okCodes = setOf(0, 1)) }
+        val cmd = if (label == "HEAD") "git diff HEAD + new files" else "git diff \$(git merge-base $label HEAD) + new files"
+        return cmd to (listOf(tracked) + untracked).filter { it.isNotBlank() }.joinToString("\n")
     }
 
-    private fun git(base: String, vararg args: String): String? = runCatching {
+    /** The review branch closest to HEAD, and where HEAD left it (merge-base). ("HEAD", "HEAD") when none is there. */
+    fun reviewBase(base: String): Pair<String, String> {
+        val bases = runCatching { CoinCoinSettings.get().state.reviewBase }.getOrNull()
+            .orEmpty().ifBlank { CoinCoinSettings.DEFAULT_REVIEW_BASE }
+            .split(';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        return bases.mapNotNull { b -> git(base, "merge-base", b, "HEAD")?.trim()?.takeIf { it.isNotEmpty() }?.let { b to it } }
+            .minByOrNull { (_, mb) -> git(base, "rev-list", "--count", "$mb..HEAD")?.trim()?.toIntOrNull() ?: Int.MAX_VALUE }   // first on a tie
+            ?: ("HEAD" to "HEAD")
+    }
+
+    private fun git(base: String, vararg args: String, okCodes: Set<Int> = setOf(0)): String? = runCatching {
         val out = ExecUtil.execAndGetOutput(GeneralCommandLine("git", *args).withWorkDirectory(base).withCharset(Charsets.UTF_8), 30_000)
-        if (out.exitCode == 0) out.stdout else null
+        if (out.exitCode in okCodes) out.stdout else null
     }.getOrNull()
 
     /** `[DONE]` / `[ACK]` blocks in the code + resolved threads in the store. */

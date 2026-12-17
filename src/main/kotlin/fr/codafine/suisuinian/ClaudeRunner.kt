@@ -16,7 +16,8 @@ data class ClaudeReply(
     val changeDecision: String? = null,
 )
 
-data class ClaudeResult(val replies: Map<String, ClaudeReply>, val sessionId: String?, val raw: String)
+data class ClaudeResult(val replies: Map<String, ClaudeReply>, val sessionId: String?, val raw: String,
+                        val findings: List<Finding> = emptyList())
 
 /** Runs `claude -p` in the project folder, read-only. Claude explains, or proposes edits it does NOT apply. */
 object ClaudeRunner {
@@ -37,7 +38,21 @@ object ClaudeRunner {
           "edits":{"type":"array","items":{"type":"object","properties":{
             "file":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"option":{"type":"integer"}},
             "required":["file","old_string","new_string"]}}
-        },"required":["id","kind","reply","decision"]}}},"required":["replies"]}"""
+        },"required":["id","kind","reply","decision"]}},
+      "findings":{"type":"array","items":{"type":"object",
+        "properties":{
+          "file":{"type":"string"},
+          "start_line":{"type":"integer"},
+          "end_line":{"type":"integer"},
+          "reply":{"type":"string"},
+          "decision":{"type":"string"},
+          "change_decision":{"type":"string"},
+          "options":{"type":"array","items":{"type":"string"}},
+          "needs_choice":{"type":"boolean"},
+          "edits":{"type":"array","items":{"type":"object","properties":{
+            "file":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"option":{"type":"integer"}},
+            "required":["file","old_string","new_string"]}}
+        },"required":["file","start_line","reply","decision","edits"]}}},"required":["replies"]}"""
 
     private const val RULES = """You are Lin's code-review partner (the Coin-coin plugin in PyCharm).
 Lin leaves review comments on lines, like Gerrit. Threads can also hold comments from Gerrit reviewers
@@ -87,6 +102,19 @@ Same rule there: answer and investigate first. Change the document (colors, bold
 "References" at the top of the prompt are context only: never reply to them, they have no thread id.
 Lines like "# [DONE] 决定：…" / "# [ACK] 决定：…" in the code are past decisions. Respect them.
 
+LIN'S NEW CODE ("findings"). The prompt may end with a diff of the code Lin wrote since the last Submit.
+Check it like a careful reviewer: bugs, missing cases, things that break the project's rules or patterns, a clearly
+simpler way. Not style the project allows, not taste.
+- The code is fine → send no finding for it. Say nothing: no praise, no "looks good".
+- Something should change → one finding per problem: file + start_line/end_line in the CURRENT file (re-read it),
+  reply = what is wrong and why, and the fix (same writing rules as a reply), edits = the exact patch (same rules as
+  for "propose"; NOT applied, Lin approves it), decision = the [ACK] line if Lin keeps the code as it is,
+  change_decision = the [DONE] line if Lin approves the patch. Options / needs_choice work as in a reply.
+- Skip the "[DONE] 决定：…" / "[ACK] 决定：…" lines and the code right under a [DONE]: Coin-coin wrote those from
+  patches Lin already approved. Skip lines a thread above already talks about.
+- Write findings in the language of Lin's threads (French when unsure).
+"findings" is empty when the prompt has no such diff.
+
 Writing the reply:
 - Small HTML, no markdown. Allowed tags only: <p> <br> <b> <i> <code> <pre> <ul> <ol> <li> <h4> <blockquote> <a>.
 - EVERY time you name a place in the code, make it a link:
@@ -95,7 +123,7 @@ Writing the reply:
   <a href="goto:kwyk_templates/news/home.html:6">home.html:6</a> — never a bare file name without the link.
 - Snippets in <pre>…</pre> (escape < and >), short.
 - Answer in the language of the thread (EN / FR / 中文). Plain, short, B2-level English when in English.
-- Return one reply per thread id you were given."""
+- Return one reply per thread id you were given (none when no thread was given)."""
 
     fun findClaude(): String {
         System.getenv("SUISUINIAN_CLAUDE")?.let { return it }
@@ -127,7 +155,8 @@ Writing the reply:
             }
             appendLine()
         }
-        appendLine("Reply to each of these review threads.\n")
+        if (threads.isEmpty()) appendLine("No thread is waiting this time: only check Lin's new code below.\n")
+        else appendLine("Reply to each of these review threads.\n")
         for (t in threads) {
             appendLine("=== thread id: ${t.id} ===")
             if (t.startLine > 0) appendLine("file: ${t.file}, lines ${t.startLine}-${t.endLine}") else appendLine("file: ${t.file} (whole file / change)")
@@ -206,6 +235,19 @@ Writing the reply:
                 r.getAsJsonArray("options")?.mapNotNull { o -> o.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() } } ?: emptyList(),
                 r.get("change_decision")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() })
         }
-        return ClaudeResult(replies, session, stdout)
+        val findings = structured.getAsJsonArray("findings")?.mapNotNull { el -> runCatching {
+            val f = el.asJsonObject
+            val start = f.get("start_line").asInt
+            Finding(f.get("file").asString, start, f.get("end_line")?.takeIf { it.isJsonPrimitive }?.asInt ?: start,
+                f.get("reply").asString,
+                f.get("decision")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() },
+                f.get("change_decision")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() },
+                f.getAsJsonArray("edits")?.map { e -> e.asJsonObject.let {
+                    Edit(it.get("file").asString, it.get("old_string").asString, it.get("new_string").asString,
+                        it.get("option")?.takeIf { o -> o.isJsonPrimitive }?.asInt) } } ?: emptyList(),
+                f.getAsJsonArray("options")?.mapNotNull { o -> o.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() } } ?: emptyList(),
+                f.bool("needs_choice"))
+        }.getOrNull() }.orEmpty()
+        return ClaudeResult(replies, session, stdout, findings)
     }
 }

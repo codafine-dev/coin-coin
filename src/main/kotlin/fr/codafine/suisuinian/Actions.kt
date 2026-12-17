@@ -120,13 +120,17 @@ fun addThread(project: Project, vfile: VirtualFile, doc: Document, startLine: In
     if (firstInFile && openSideBySide) SideBySide.open(project, thread.file, thread.startLine)
 }
 
-/** Send every 🟡 thread to Claude in one run. Replies land as 🟣 (explained) or 🟠 (proposed change). */
+/**
+ * Send every 🟡 thread to Claude in one run. Replies land as 🟣 (explained) or 🟠 (proposed change).
+ * Claude also checks the code you wrote since the last Submit: fine → nothing; to change → a new 🟣 thread + patch.
+ */
 class SubmitAction : AnAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
         val p = e.project
-        e.presentation.isEnabled = p != null && ReviewStore.get(p).threads.any { (it.status == Status.WAITING && !it.busy) || it.queued != null }
+        // Always on: even with no thread waiting, Submit checks the code you wrote since the last one.
+        e.presentation.isEnabled = p != null && ReviewStore.get(p).threads.none { it.busy }
         e.presentation.text = "Submit Comments to ${aiName()}"
     }
 
@@ -143,13 +147,22 @@ class SubmitAction : AnAction() {
             // Re-anchor first, so Claude gets the right lines and the 💤 marks are fresh.
             store.threads.filter { it.status == Status.WAITING || it.status == Status.REFERENCE }.map { it.file }.distinct().forEach { CodeEdits.resync(project, it) }
             val todo = store.threads.filter { it.status == Status.WAITING && !it.busy }
-            if (todo.isEmpty()) { notify(project, if (done > 0) "Done: $done choice(s) applied." else "Nothing is waiting for the AI."); return }
             store.updateAll { list -> list.filter { t -> todo.any { it.id == t.id } }.forEach { it.busy = true; it.lastError = null } }
 
-            if (done > 0) notify(project, "$done choice(s) applied. ${aiName()} is now reading ${todo.size} comment(s)…")
-            object : Task.Backgroundable(project, "${aiName()} is reading ${todo.size} comment(s)…", true) {
+            if (done > 0 && todo.isNotEmpty()) notify(project, "$done choice(s) applied. ${aiName()} is now reading ${todo.size} comment(s)…")
+            val title = if (todo.isEmpty()) "${aiName()} is checking your new code…" else "${aiName()} is reading ${todo.size} comment(s) and your new code…"
+            object : Task.Backgroundable(project, title, true) {
                 override fun run(indicator: ProgressIndicator) {
-                    val prompt = ClaudeRunner.promptForThreads(todo, store.threads.filter { it.status == Status.REFERENCE })
+                    // Your code since the last Submit (first time: since the review branch).
+                    val tree = OwnCode.snapshot(base)
+                    val newCode = tree?.let { OwnCode.diffSince(project, base, it) }.orEmpty()
+                    if (todo.isEmpty() && newCode.isBlank()) {
+                        tree?.let { OwnCode.saveSnapshot(project, it) }
+                        notify(project, if (done > 0) "Done: $done choice(s) applied." else "Nothing is waiting for the AI, and no new code since the last Submit.")
+                        return
+                    }
+                    val prompt = ClaudeRunner.promptForThreads(todo, store.threads.filter { it.status == Status.REFERENCE }) +
+                        OwnCode.promptSection(newCode)
                     val result = try {
                         ClaudeRunner.run(base, prompt, store.claudeSession, indicator)
                     } catch (first: Exception) {
@@ -180,6 +193,12 @@ class SubmitAction : AnAction() {
                             } else t.status = Status.EXPLAINED
                         }
                     }
+                    // Your new code: only what should change comes back, as new 🟣 threads with their patch.
+                    val found = com.intellij.openapi.application.ReadAction.compute<List<ReviewThread>, Throwable> {
+                        OwnCode.threads(project, result.findings)
+                    }
+                    if (found.isNotEmpty()) store.addAll(found)
+                    tree?.let { OwnCode.saveSnapshot(project, it) }
                     // "Approve" was already clicked: apply the patch now (→ 🟢 + Claude's [DONE]).
                     val agreed = todo.filter { it.autoApply }.map { it.id }
                     store.updateAll { list -> list.filter { it.id in agreed }.forEach { it.autoApply = false } }
@@ -196,9 +215,15 @@ class SubmitAction : AnAction() {
                     }
                     val missed = todo.count { it.id !in result.replies }
                     val proposed = result.replies.values.count { it.propose }
-                    notify(project, "${aiName()} answered ${todo.size - missed} comment(s)" +
+                    val codeNote = when {
+                        newCode.isBlank() -> ""
+                        found.isEmpty() -> " Your new code: nothing to change."
+                        else -> " Your new code: ${found.size} thing(s) to change, see the new 🟣 thread(s)."
+                    }
+                    notify(project, (if (todo.isEmpty()) "${aiName()} checked your new code." else
+                        "${aiName()} answered ${todo.size - missed} comment(s)" +
                         (if (proposed > 0) ", $proposed with a change to approve" else "") +
-                        (if (missed > 0) ". Missed $missed, Submit again." else "."))
+                        (if (missed > 0) ". Missed $missed, Submit again." else ".")) + codeNote)
                 }
 
                 override fun onThrowable(error: Throwable) {
