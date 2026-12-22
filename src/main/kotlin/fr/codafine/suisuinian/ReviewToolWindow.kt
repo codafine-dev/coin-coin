@@ -102,13 +102,17 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
         focusedId?.let { id -> ApplicationManager.getApplication().invokeLater { scrollTo(id) } }
     }
 
-    /** On = this scope; off = back to the current commit only (the default). */
+    /** On = this scope. Off: Whole Branch (the default) → only the current commit; All Commits → back to the branch. */
     private fun scopeToggle(scope: ChangeContext.Scope, text: String, desc: String, icon: javax.swing.Icon) =
         object : com.intellij.openapi.actionSystem.ToggleAction(text, desc, icon) {
             override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
             override fun isSelected(e: AnActionEvent) = ChangeContext.get(project).scope == scope
             override fun setSelected(e: AnActionEvent, state: Boolean) {
-                ChangeContext.get(project).scope = if (state) scope else ChangeContext.Scope.COMMIT
+                ChangeContext.get(project).scope = when {
+                    state -> scope
+                    scope == ChangeContext.Scope.ALL -> ChangeContext.Scope.BRANCH
+                    else -> ChangeContext.Scope.COMMIT
+                }
             }
         }
 

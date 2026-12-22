@@ -150,6 +150,8 @@ object Proposals {
             if (newCode != null) { it.startLine = newStart; it.endLine = newEnd; it.code = newCode!!; it.stale = false }
         }
         if (puts.isEmpty()) notify(project, "Applied, but the [DONE] couldn't be written in the code.", NotificationType.WARNING)
+        // One undo point per batch: the files this patch wrote are committed (amended on a Gerrit change).
+        AutoCommit.get(project).add((planned.map { it.rel } + puts.map { it.rel }).distinct(), decision)
     }
 
     fun reject(project: Project, t: ReviewThread, reason: String) {

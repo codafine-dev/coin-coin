@@ -83,7 +83,12 @@ Authors have their own colors (name + dot): **you** blue, **AI** cyan (Claude, G
 
 On an `.html` or `.md` file, press **Coin-coin Preview** (editor bar at the top right, right-click menu, or **Tools → Coin-coin**).
 The page opens in a browser panel on the right. Relative CSS and images load as in a real browser, and the page
-reloads shortly after each save.
+reloads shortly after each save, of the page or of one of its own CSS, scripts or pictures (never an old copy from
+the cache). **Reload** in the preview bar draws it again if needed. A built site's root paths (`href="/styles.css"`) work too: Coin-coin finds the
+folder above the page that holds the file (for example `dist/`). It doesn't need PyCharm Pro.
+
+Reviewing a built site (a `dist/` page made by a generator)? Comment on the **source** file (`.md`) instead when you
+can: a change Claude makes in the built page is lost at the next build.
 
 - Select text in the page → the same pop-up picture appears under it (or press `Ctrl+Alt+Shift+C`).
   The thread goes on the source lines of the blocks you selected (a paragraph, a list item, a table cell…), and keeps the selected text,
@@ -122,19 +127,33 @@ A rebase or amend changes the commit hash, but not the `Change-Id: I…` line, a
 So each thread keeps the Change-Id of the commit that wrote its lines (`git blame`; lines not committed yet → HEAD's change).
 A commit without a Change-Id is known by its hash.
 
-**Only the threads of the commit you are on (HEAD) are shown.** Check out or rebase onto another commit → you see that
-commit's threads (often none). The others stay saved in `threads.json` and come back when you come back to their commit,
+**The threads of your whole branch (`upstream..HEAD`) are shown.** Coin-coin commits after each approved change (see below),
+so your threads end up on several commits: they all stay in view. Check out or rebase onto another branch → you see
+its threads (often none). The others stay saved in `threads.json` and come back when you come back to their commit,
 even after it was rebased or amended (same Change-Id).
 - **New commit on top**: comments written before `git commit` move to the new commit when it wrote their lines, so they stay.
 - **Push**: nothing is lost. HEAD is still the current commit, even when it equals upstream.
 - **Reset / pull another commit to review**: you see only its threads (often none). The old change's threads wait in
   `threads.json`, even once it is merged or on no branch anymore. Only commits without a Change-Id (known by their
   hash, which an amend changes) keep their threads visible once merged or rewritten, so they don't get lost.
-- The toolbar widens the view: **Show Whole Branch** (every commit in `upstream..HEAD`) or **Show All Commits** (every thread).
+- The toolbar changes the view: turn **Show Whole Branch** off to see only the commit you're on (HEAD), or turn
+  **Show All Commits** on to see every thread.
 
 The dock says which commit you're on and how many threads are hidden. It updates by itself on checkout, commit, amend
 and rebase, and when you come back to PyCharm from a terminal. **Reload** forces it. No thread id goes in the commit
 message: the Change-Id already ties threads and commit together.
+
+### A commit after each approved change
+Every patch you approve is committed, so each batch is an undo point. One Submit that applies several patches = one commit.
+- **Only the files the patches changed** are committed. Your other work, staged or not, stays as it is.
+  (Your own unsaved edits *in those same files* go in with the patch.)
+- **GitHub repo** (no Change-Id): a new commit `coin-coin: <decision>`. Push when you're done: every commit is kept.
+- **Gerrit change** (HEAD has a Change-Id and isn't on the remote yet): the commit is **amended**. It stays one change
+  with one Change-Id, and the threads stay attached. Push to Gerrit yourself when it's finished.
+  A commit already on the remote is never rewritten: Coin-coin makes a new commit instead.
+- Each file goes to **its own repo**: a project folder inside a bigger folder (a vault) is committed in the project's repo.
+- Nothing is ever pushed. Nothing happens during a rebase or merge, or on a detached HEAD (a notification says so).
+- Turn it off in **Settings → Tools → Coin-coin → Commit after each approved change**.
 
 ### Finish and clean up
 - Claude writes the decisions (`# [DONE] 决定：…` on Approve, `# [ACK] 决定：…` when you click Acknowledge). Longer ones continue on

@@ -127,6 +127,40 @@ object HtmlPreview {
         }
         return doc
     }
+
+    /**
+     * Points the page's own files (CSS, scripts, pictures) at the right file on disk, with its modification time
+     * added (`guide.css?v=…`), so the preview never shows an old copy from the browser's cache.
+     *
+     * A built site writes `href="/styles.css"`: from the site root, not the disk root. Opened as a file,
+     * `/styles.css` would mean `file:///styles.css` and the page would lose its styles. So a root path is looked
+     * up in the folders above the page (nearest first, e.g. `dist/`). A relative path is read from the page's folder.
+     * A path found nowhere, another host, and links (`<a>`) are left as they are.
+     * Returns the files used, so the preview can reload when one of them changes.
+     */
+    fun fixRootPaths(doc: org.jsoup.nodes.Document, pageDir: java.io.File): List<java.io.File> {
+        val roots = generateSequence(pageDir) { it.parentFile }.take(12).toList()
+        val used = mutableListOf<java.io.File>()
+        for ((sel, attr) in listOf("link[href]" to "href", "script[src]" to "src", "img[src]" to "src", "source[src]" to "src")) {
+            for (el in doc.select(sel)) {
+                val v = el.attr(attr)
+                if (v.isEmpty() || v.startsWith("//") || v.startsWith("#") || Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(v)) continue
+                val path = v.substringBefore('?').substringBefore('#')
+                val f = if (path.startsWith("/")) roots.map { java.io.File(it, path) }.firstOrNull { it.isFile }
+                        else java.io.File(pageDir, path).takeIf { it.isFile }
+                if (f == null) continue
+                val rest = v.substring(path.length)
+                val version = "v=" + f.lastModified()
+                val withV = when {
+                    rest.startsWith("?") -> "?" + version + "&" + rest.drop(1)
+                    else -> "?$version$rest"
+                }
+                el.attr(attr, f.toURI().toString() + withV)
+                used += f.canonicalFile
+            }
+        }
+        return used
+    }
 }
 
 class HtmlPreviewToolWindowFactory : ToolWindowFactory, DumbAware {
@@ -163,6 +197,8 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     private val alarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
     private val empty = JBLabel("Open an .html or .md file and press Coin-coin Preview.", SwingConstants.CENTER)
     private var file: VirtualFile? = null
+    /** The page's own CSS, scripts and pictures on disk: one of them changes → reload. */
+    private var assets: Set<String> = emptySet()
     private var scrollY = 0
     private val gson = Gson()
 
@@ -171,6 +207,11 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
     // A plain Swing click has no write-intent lock (Submit saves documents) → go through the platform's invokeLater.
     private val submit = JButton().apply {
         addActionListener { ApplicationManager.getApplication().invokeLater { if (!project.isDisposed) SubmitAction.submit(project) } }
+    }
+    // Reloads happen by themselves (page or one of its CSS saved); this one is for anything else.
+    private val reload = JButton("Reload", com.intellij.icons.AllIcons.Actions.Refresh).apply {
+        toolTipText = "Draw the page again, with fresh CSS, scripts and pictures"
+        addActionListener { if (file != null) render() }
     }
     private val pull = JButton("Pull", com.intellij.icons.AllIcons.Actions.CheckOut).apply {
         toolTipText = "Take the project's new commits from the remote (your comments and the remote ones are merged)"
@@ -186,7 +227,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         // Pull · Commit & Push · Submit: the git buttons too, so the preview is enough to work on a deck.
         add(JPanel(java.awt.FlowLayout(java.awt.FlowLayout.RIGHT, JBUI.scale(6), 0)).apply {
             isOpaque = false
-            add(pull); add(push); add(submit)
+            add(reload); add(pull); add(push); add(submit)
         }, BorderLayout.EAST)
     }
     private var lastCount = -1
@@ -205,7 +246,7 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         // Saved (or changed on disk) → reload, with a small delay so typing doesn't reload all the time.
         bus.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
             override fun after(events: List<VFileEvent>) {
-                if (file != null && events.any { it.file == file }) schedule(400)
+                if (file != null && events.any { it.file == file || it.path in assets }) schedule(400)
             }
         })
         // Thread added, answered, resolved → redraw the dots.
@@ -261,7 +302,10 @@ class HtmlPreviewPanel(private val project: Project) : JPanel(BorderLayout()), D
         if (!vf.isValid) return
         // The document, not the disk: same thing after a save, and threads follow the document's lines.
         val text = FileDocumentManager.getInstance().getDocument(vf)?.text ?: VfsUtilCore.loadText(vf)
-        val doc = if (HtmlPreview.isMarkdown(vf)) HtmlPreview.markdownPage(text, vf.url) else HtmlPreview.annotate(text, vf.url)
+        val doc = if (HtmlPreview.isMarkdown(vf)) HtmlPreview.markdownPage(text, vf.url)
+                  else HtmlPreview.annotate(text, vf.url).also { d ->
+                      assets = vf.parent?.let { HtmlPreview.fixRootPaths(d, java.io.File(it.path)).map { f -> f.path }.toSet() }.orEmpty()
+                  }
         // DataNode, not text: jsoup would escape & and < inside <script> and break the code.
         doc.head().appendElement("style").appendChild(DataNode(CSS + statusCss()))
         doc.body().appendElement("script").appendChild(DataNode(

@@ -19,10 +19,10 @@ import com.intellij.openapi.wm.IdeFrame
  * and Gerrit uses it to tie every patchset to the same change. So each thread stores the Change-Id of
  * the commit that wrote its lines (found with `git blame`).
  *
- * By default only the threads of the commit you are on (HEAD) are shown: check out or rebase onto another
- * commit → its own threads (often 0). The others are kept in threads.json; coming back to that commit
- * (same Change-Id, even rebased or amended) shows them again. The toolbar can widen this to the whole
- * branch (upstream..HEAD) or to every thread.
+ * By default the threads of the whole branch (upstream..HEAD) are shown: Coin-coin commits after each approved
+ * batch, so your threads spread over several commits. Check out or rebase onto another branch → its own threads
+ * (often 0). The others are kept in threads.json; coming back (same Change-Id, even rebased or amended) shows
+ * them again. The toolbar can narrow this to the commit you are on (HEAD), or widen it to every thread.
  *
  * A commit without a Change-Id is known by its hash. Outside git, everything is shown.
  *
@@ -49,7 +49,7 @@ class ChangeContext(private val project: Project) {
 
     /** Commits of the current branch, HEAD first (always at least HEAD). Empty = not git → show everything. */
     @Volatile var chain: List<Change> = emptyList(); private set
-    @Volatile var scope = Scope.COMMIT
+    @Volatile var scope = Scope.BRANCH
         set(v) { field = v; ReviewStore.get(project).changed() }
 
     val head: Change? get() = chain.firstOrNull()
