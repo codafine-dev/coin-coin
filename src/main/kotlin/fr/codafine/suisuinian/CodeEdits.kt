@@ -23,7 +23,12 @@ data class MarkerBlock(val file: VirtualFile, val firstLine: Int, val lastLine: 
 object CodeEdits {
     // `# [DONE] 决定：…`, `// [ACK] …`, `<!-- [DONE] … -->`, `{# [ACK] … #}`
     private val PREFIXES = listOf("<!--", "{#", "/*", "//", "--", "#", ";")
-    private val MARKER = Regex("""^(\s*)(<!--|\{#|/\*|//|--|#|;)\s*\[(DONE|ACK)]\s*(.*)$""")
+    private val MARKER = Regex("""^(\s*)(<\s*!\s*--|\{#|/\*|//|--|#|;)\s*\[(DONE|ACK)]\s*(.*)$""")
+    private val DECISION = Regex("""\[(DONE|ACK)]\s*决定""")
+    /** `< !--`: an HTML comment a code formatter broke (it read it as Python: `a < !b`). Never valid code. */
+    private val BROKEN_HTML = Regex("""^\s*<(\s+!\s*|!\s+)--\s*""")
+    /** How far a formatter may have wrapped one decision (it can put one word per line). */
+    private const val MAX_WRAPPED_LINES = 120
 
     fun vfile(project: Project, rel: String): VirtualFile? =
         LocalFileSystem.getInstance().findFileByIoFile(File(project.basePath, rel))
@@ -83,17 +88,66 @@ object CodeEdits {
     }
 
     /** A marker block ending right above line [line0] (0-based)? Returns (DONE|ACK, decision text). */
-    private fun markerAbove(lines: List<String>, line0: Int): Pair<String, String>? {
-        var i = line0 - 1
-        val cont = mutableListOf<String>()
-        while (i >= 0) {
-            val m = MARKER.find(lines[i])
-            if (m != null) return m.groupValues[3] to (listOf(clean(m.groupValues[4], m.groupValues[2])) + cont.reversed()).joinToString("\n")
-            val c = continuation(lines[i]) ?: return null
-            cont += c
-            i--
+    private fun markerAbove(lines: List<String>, line0: Int): Pair<String, String>? =
+        rawBlocks(lines).find { it.last == line0 - 1 }?.let { it.kind to it.text }
+
+    /** A block in plain lines (0-based, inclusive). */
+    data class RawBlock(val first: Int, val last: Int, val kind: String, val text: String)
+
+    /**
+     * Every `[DONE]`/`[ACK]` block: the marker line and its continuation lines. A comment with an end
+     * (HTML, template or CSS comment) that a formatter wrapped on several lines counts up to that end.
+     * Never a block: a comment whose end is not found, or with code after its end on the same line
+     * (deleting the lines would delete code).
+     */
+    fun rawBlocks(ls: List<String>): List<RawBlock> {
+        val out = mutableListOf<RawBlock>()
+        var i = 0
+        while (i < ls.size) {
+            val m = MARKER.find(ls[i])
+            if (m == null) { i++; continue }
+            val prefix = if (m.groupValues[2].startsWith("<")) "<!--" else m.groupValues[2]
+            var j = commentEnd(ls, i, prefix)
+            if (j == null) { i++; continue }
+            val text = mutableListOf(clean(m.groupValues[4], prefix))
+            for (k in i + 1..j) text += clean(ls[k], prefix)
+            while (j!! + 1 < ls.size && MARKER.find(ls[j + 1]) == null) {
+                val next = ls[j + 1]
+                val broken = BROKEN_HTML.find(next)
+                if (broken != null) {
+                    val end = commentEnd(ls, j + 1, "<!--") ?: break
+                    text += clean(next.substring(broken.value.length), "<!--")
+                    for (k in j + 2..end) text += clean(ls[k], "<!--")
+                    j = end
+                } else {
+                    text += continuation(next) ?: break
+                    j++
+                }
+            }
+            out += RawBlock(i, j, m.groupValues[3], text.filter { it.isNotEmpty() }.joinToString("\n"))
+            i = j + 1
+        }
+        return out
+    }
+
+    private fun suffixOf(prefix: String) = when (prefix) { "<!--" -> "-->"; "{#" -> "#}"; "/*" -> "*/"; else -> "" }
+
+    /** The line where the comment opened on line [i] ends, or null (see [rawBlocks]). */
+    private fun commentEnd(ls: List<String>, i: Int, prefix: String): Int? {
+        val suffix = suffixOf(prefix)
+        if (suffix.isEmpty()) return i
+        for (k in i..minOf(ls.lastIndex, i + MAX_WRAPPED_LINES)) {
+            if (k > i && MARKER.find(ls[k]) != null) return null
+            val at = ls[k].indexOf(suffix)
+            if (at >= 0) return if (ls[k].substring(at + suffix.length).isBlank()) k else null
         }
         return null
+    }
+
+    /** Lines (0-based) with a decision Coin-coin can't delete safely: not in a block of [rawBlocks]. */
+    fun leftovers(ls: List<String>): List<Int> {
+        val flags = markerLineFlags(ls)
+        return ls.indices.filter { !flags[it] && (MARKER.find(ls[it]) != null || DECISION.containsMatchIn(ls[it])) }
     }
 
     /** `#   more text` (prefix + at least 2 spaces) continues a marker block. Plain `# comment` does not. */
@@ -112,19 +166,11 @@ object CodeEdits {
      */
     fun markerLineFlags(ls: List<String>): BooleanArray {
         val out = BooleanArray(ls.size)
-        var i = 0
-        while (i < ls.size) {
-            if (MARKER.find(ls[i]) == null) { i++; continue }
-            out[i] = true
-            var j = i
-            while (j + 1 < ls.size && MARKER.find(ls[j + 1]) == null && continuation(ls[j + 1]) != null) { j++; out[j] = true }
-            i = j + 1
-        }
+        for (b in rawBlocks(ls)) for (k in b.first..b.last) out[k] = true
         return out
     }
 
-    private fun clean(s: String, prefix: String) = s.trim().removeSuffix(when (prefix) {
-        "<!--" -> "-->"; "{#" -> "#}"; "/*" -> "*/"; else -> "" }).trim()
+    private fun clean(s: String, prefix: String) = s.trim().removeSuffix(suffixOf(prefix)).trim()
 
     // ---------------------------------------------------------------- writing decisions
 
@@ -133,7 +179,8 @@ object CodeEdits {
         // Django / Jinja templates: {# … #} never reaches the browser, <!-- … --> would.
         if (vf.extension?.lowercase() in setOf("html", "htm", "jinja", "j2", "txt") &&
             (vf.path.contains("/templates/") || vf.path.contains("_templates/") ||
-                runCatching { com.intellij.openapi.vfs.VfsUtilCore.loadText(vf).contains("{%") }.getOrDefault(false))) return "{#" to " #}"
+                runCatching { VfsUtilCore.loadText(vf).contains("{%") }.getOrDefault(false)) &&
+            !runCatching { isKwykExercise(VfsUtilCore.loadText(vf)) }.getOrDefault(false)) return "{#" to " #}"
         val lang = (vf.fileType as? LanguageFileType)?.language
         val c = lang?.let { LanguageCommenters.INSTANCE.forLanguage(it) }
         c?.lineCommentPrefix?.let { return it.trimEnd() to "" }
@@ -144,6 +191,28 @@ object CodeEdits {
             "css" -> "/*" to " */"
             "sql", "lua" -> "--" to ""
             else -> "#" to ""
+        }
+    }
+
+    /**
+     * A Kwyk exercise (it has a `<context>`) is filled with `%(…)s`, not by Django: `{# … #}` would show in the
+     * exercise. Its LaTeX often has `{%(a)s}`, which looks like a template tag.
+     */
+    fun isKwykExercise(text: CharSequence): Boolean = Regex("""<context\b[^>]*>""").containsMatchIn(text)
+
+    private val EMBEDDED = Regex("""<(/?)(context|script|style)\b[^>]*>""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Comment syntax at the end of [before] (the text above the line) in an HTML file: Python in a Kwyk
+     * `<context>`, JavaScript in `<script>`, CSS in `<style>`. There `<!-- … -->` would break the code.
+     * Null = plain HTML. A template comment `{# … #}` stays fine in script and style, not in Python.
+     */
+    fun embeddedSyntax(before: String, html: Pair<String, String>): Pair<String, String>? {
+        val tag = EMBEDDED.findAll(before).lastOrNull()?.takeIf { it.groupValues[1].isEmpty() } ?: return null
+        return when (tag.groupValues[2].lowercase()) {
+            "context" -> "#" to ""
+            "script" -> if (html.first == "{#") null else "//" to ""
+            else -> if (html.first == "{#") null else "/*" to " */"
         }
     }
 
@@ -173,8 +242,10 @@ object CodeEdits {
 
     /** Inserts the block above [startLine] (1-based). Call inside a write command. Returns the lines inserted. */
     fun insertDecisionRaw(doc: Document, vf: VirtualFile, startLine: Int, kind: String, decision: String): Int {
-        val (prefix, suffix) = commentSyntax(vf)
         val line0 = startLine - 1
+        val syntax = commentSyntax(vf)
+        val inHtml = syntax.first == "<!--" || syntax.first == "{#"
+        val (prefix, suffix) = (if (inHtml) embeddedSyntax(doc.text.substring(0, doc.getLineStartOffset(line0)), syntax) else null) ?: syntax
         val indent = doc.getText(com.intellij.openapi.util.TextRange(doc.getLineStartOffset(line0), doc.getLineEndOffset(line0)))
             .takeWhile { it == ' ' || it == '\t' }
         val parts = decision.trim().lines().filter { it.isNotBlank() }.ifEmpty { listOf("") }
@@ -239,23 +310,13 @@ object CodeEdits {
 
     // ---------------------------------------------------------------- finding and cleaning
 
-    fun findMarkers(doc: Document, vf: VirtualFile): List<MarkerBlock> {
-        val ls = lines(doc)
-        val out = mutableListOf<MarkerBlock>()
-        var i = 0
-        while (i < ls.size) {
-            val m = MARKER.find(ls[i])
-            if (m == null) { i++; continue }
-            var j = i
-            val text = mutableListOf(clean(m.groupValues[4], m.groupValues[2]))
-            while (j + 1 < ls.size && MARKER.find(ls[j + 1]) == null) {
-                val c = continuation(ls[j + 1]) ?: break
-                text += c; j++
-            }
-            out += MarkerBlock(vf, i, j, m.groupValues[3], text.joinToString("\n"))
-            i = j + 1
-        }
-        return out
+    fun findMarkers(doc: Document, vf: VirtualFile): List<MarkerBlock> =
+        rawBlocks(lines(doc)).map { MarkerBlock(vf, it.first, it.last, it.kind, it.text) }
+
+    /** "file:line" of the decisions left in [files] after a cleanup. */
+    fun leftoverPlaces(project: Project, files: List<VirtualFile>): List<String> = files.flatMap { vf ->
+        val doc = FileDocumentManager.getInstance().getDocument(vf) ?: return@flatMap emptyList<String>()
+        leftovers(lines(doc)).map { "${relativePath(project, vf)}:${it + 1}" }
     }
 
     /** Project files (content, not libraries/excluded) whose text mentions [DONE] or [ACK]. Call off the EDT. */
@@ -264,7 +325,10 @@ object CodeEdits {
         ReadAction.run<Throwable> {
             ProjectFileIndex.getInstance(project).iterateContent { vf ->
                 if (!vf.isDirectory && !vf.fileType.isBinary && vf.length < 2_000_000) {
-                    val text = runCatching { VfsUtilCore.loadText(vf) }.getOrNull()
+                    val text = runCatching {
+                        // An open file may hold a [DONE] that is not saved to disk yet.
+                        FileDocumentManager.getInstance().getCachedDocument(vf)?.text ?: VfsUtilCore.loadText(vf).toString()
+                    }.getOrNull()
                     if (text != null && (text.contains("[DONE]") || text.contains("[ACK]"))) out += vf
                 }
                 true

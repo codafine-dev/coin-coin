@@ -83,7 +83,7 @@ object ThreadHtml {
             val flags = StatusStyle.flags(t)
             if (flags.isNotEmpty()) append(" &nbsp;$flags <span style='color:$muted'>${StatusStyle.flagsLegend(t)}</span>")
             val ctx = ChangeContext.get(project)
-            if (!compact && t.changeId != null && ctx.scope != ChangeContext.Scope.COMMIT) {
+            if (!compact && t.changeId != null) {
                 val subj = ctx.subjectOf(t.changeId)
                 append("<br><span style='color:$muted'>change: ${ReplyRenderer.esc(subj?.take(60) ?: t.changeId!!.take(9) + "… (another commit)")}</span>")
             }

@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "fr.codafine"
-version = "0.6.2"
+version = "0.6.5"
 
 repositories {
     mavenCentral()

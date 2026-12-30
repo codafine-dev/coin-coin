@@ -115,7 +115,7 @@ fun addThread(project: Project, vfile: VirtualFile, doc: Document, startLine: In
     val firstInFile = ReviewStore.get(project).threadsFor(thread.file).isEmpty()
     thread.changeId = ChangeContext.get(project).head?.changeId
     ReviewStore.get(project).add(thread)
-    ChangeContext.get(project).assign(listOf(thread), yours = true)   // the commit you're on (see assign)
+    ChangeContext.get(project).assign(listOf(thread))
     // First comment in this file: reopen it side by side so the comment shows next to the code.
     if (firstInFile && openSideBySide) SideBySide.open(project, thread.file, thread.startLine)
 }
@@ -279,7 +279,7 @@ class CleanupAction : AnAction() {
             "Clean Up Decisions", options, 0, Messages.getQuestionIcon())
         val choice = options.getOrNull(pick) ?: return
         if (choice == "Cancel") return
-        if (choice == "Current File") { done(project, CodeEdits.cleanup(project, listOf(current!!)), 1); return }
+        if (choice == "Current File") { clean(project, listOf(current!!)); return }
         object : Task.Backgroundable(project, "Looking for [DONE] / [ACK]…", true) {
             override fun run(indicator: ProgressIndicator) {
                 val files = CodeEdits.filesWithMarkers(project)
@@ -287,12 +287,19 @@ class CleanupAction : AnAction() {
                     if (files.isEmpty()) { notify(project, "No [DONE] / [ACK] blocks in the project."); return@invokeLater }
                     if (Messages.showYesNoDialog(project, "Found markers in ${files.size} file(s). Delete them?",
                             "Clean Up Decisions", Messages.getQuestionIcon()) != Messages.YES) return@invokeLater
-                    done(project, CodeEdits.cleanup(project, files), files.size)
+                    clean(project, files)
                 }
             }
         }.queue()
     }
 
-    private fun done(project: Project, blocks: Int, files: Int) =
-        notify(project, if (blocks == 0) "No [DONE] / [ACK] blocks found." else "Deleted $blocks block(s) in $files file(s). Ctrl+Z to undo.")
+    private fun clean(project: Project, files: List<VirtualFile>) {
+        val blocks = CodeEdits.cleanup(project, files)
+        val left = CodeEdits.leftoverPlaces(project, files)
+        val result = if (blocks == 0) "No [DONE] / [ACK] blocks deleted." else "Deleted $blocks block(s). Ctrl+Z to undo."
+        if (left.isEmpty()) { notify(project, result); return }
+        // Say what is left instead of looking finished: these need a look by hand.
+        val more = if (left.size > 5) " and ${left.size - 5} more" else ""
+        notify(project, "$result ${left.size} left, not safe to delete automatically: ${left.take(5).joinToString(", ")}$more", NotificationType.WARNING)
+    }
 }

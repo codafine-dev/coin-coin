@@ -97,7 +97,8 @@ can: a change Claude makes in the built page is lost at the next build.
   and shows the thread.
 - Claude follows the same rule as for code: it answers first, and changes the document (colors, bold, tables, rewording)
   only after you Approve. `[DONE]` / `[ACK]` go in the file as `<!-- [DONE] 决定：… -->`
-  (`{# … #}` in Django / Jinja templates, so they never reach the browser).
+  (`{# … #}` in Django / Jinja templates, so they never reach the browser). Inside a Kwyk `<context>` it is `# [DONE] …`
+  (Python), in `<script>` `// …`, in `<style>` `/* … */`: an HTML comment there would break the code.
 
 PyCharm's own Markdown preview belongs to the Markdown plugin, so comments only work in Coin-coin Preview.
 The preview needs PyCharm's built-in browser (JCEF). Without it, the rest of the plugin works the same.
@@ -136,11 +137,9 @@ even after it was rebased or amended (same Change-Id).
 - **Reset / pull another commit to review**: you see only its threads (often none). The old change's threads wait in
   `threads.json`, even once it is merged or on no branch anymore. Only commits without a Change-Id (known by their
   hash, which an amend changes) keep their threads visible once merged or rewritten, so they don't get lost.
-- The toolbar changes the view: turn **Show Whole Branch** off to see only the commit you're on (HEAD), or turn
-  **Show All Commits** on to see every thread.
 
 The dock says which commit you're on and how many threads are hidden. It updates by itself on checkout, commit, amend
-and rebase, and when you come back to PyCharm from a terminal. **Reload** forces it. No thread id goes in the commit
+and rebase, and when you come back to PyCharm from a terminal. No thread id goes in the commit
 message: the Change-Id already ties threads and commit together.
 
 ### A commit after each approved change
@@ -162,8 +161,10 @@ Every patch you approve is committed, so each batch is an undo point. One Submit
   thread's code. So any changed line tells you which decision made it. Edits on lines next to each other share one
   `[DONE]`. When you reply to the thread again, all its `[DONE]`s come out of the code.
 - A `[DONE]` written by another thread doesn't block a proposal any more: the edit skips it and keeps it in place.
+- `[DONE]` / `[ACK]` lines are never reviewed as your new code: adding, reformatting or deleting them opens no thread.
 - **Clean Up [DONE] / [ACK]…**: deletes those blocks only (never normal comments), current file or whole project,
-  in one command (one Ctrl+Z). Git stays yours: commit with the decisions first, then the cleaned version.
+  in one command (one Ctrl+Z). A comment that a code formatter broke (`< !-- [DONE]`, one word per line) is found too.
+  When a block can't be deleted safely (no end found, code on the same line), it stays and the message says where. Git stays yours: commit with the decisions first, then the cleaned version.
 
 ### ⭐ to CLAUDE.md
 **Export ⭐ to CLAUDE.md…**: one note per starred thread (the decision, else the AI's answer, with `file:line`).

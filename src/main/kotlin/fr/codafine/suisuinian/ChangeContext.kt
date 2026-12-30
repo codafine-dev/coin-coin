@@ -22,13 +22,13 @@ import com.intellij.openapi.wm.IdeFrame
  * By default the threads of the whole branch (upstream..HEAD) are shown: Coin-coin commits after each approved
  * batch, so your threads spread over several commits. Check out or rebase onto another branch → its own threads
  * (often 0). The others are kept in threads.json; coming back (same Change-Id, even rebased or amended) shows
- * them again. The toolbar can narrow this to the commit you are on (HEAD), or widen it to every thread.
+ * them again.
  *
  * A commit without a Change-Id is known by its hash. Outside git, everything is shown.
  *
  * A thread with a Change-Id is shown only with that Change-Id: reset or pull another commit to review → its
  * own threads, and the threads of the old change wait in threads.json, even when that change is merged or
- * no longer on any branch. Show All Commits brings them back.
+ * no longer on any branch. Going back to that change shows them again.
  *
  * A commit without a Change-Id is known only by its hash, which an amend or rebase changes. So for those
  * threads only: already in HEAD's history (pushed, merged) or no longer found (rewritten) → always shown,
@@ -44,13 +44,8 @@ class ChangeContext(private val project: Project) {
 
     data class Change(val changeId: String, val hash: String, val parent: String, val subject: String)
 
-    /** Which threads the dock, gutter and preview show. */
-    enum class Scope { COMMIT, BRANCH, ALL }
-
     /** Commits of the current branch, HEAD first (always at least HEAD). Empty = not git → show everything. */
     @Volatile var chain: List<Change> = emptyList(); private set
-    @Volatile var scope = Scope.BRANCH
-        set(v) { field = v; ReviewStore.get(project).changed() }
 
     val head: Change? get() = chain.firstOrNull()
 
@@ -58,9 +53,8 @@ class ChangeContext(private val project: Project) {
     @Volatile var shared: Set<String> = emptySet(); private set
 
     fun isVisible(t: ReviewThread): Boolean = when {
-        scope == Scope.ALL || chain.isEmpty() -> true
+        chain.isEmpty() -> true
         t.changeId != null && t.changeId in shared -> true
-        scope == Scope.COMMIT -> t.changeId == head?.changeId
         else -> t.changeId == null || chain.any { it.changeId == t.changeId }
     }
 
@@ -100,7 +94,7 @@ class ChangeContext(private val project: Project) {
     }
 
     /**
-     * Which hash-only changes stay visible whatever the scope (see the class comment). A Change-Id is never
+     * Which hash-only changes stay visible on every branch (see the class comment). A Change-Id is never
      * here: its threads show only with that Change-Id. One or two git calls per change. Runs on a pooled thread.
      */
     private fun readShared(chain: List<Change>): Set<String> {
@@ -157,17 +151,13 @@ class ChangeContext(private val project: Project) {
 
     /**
      * Gives new threads their change in the background (blame can take a moment).
-     * [yours] = a comment you just wrote: while the dock shows only this commit, it goes to HEAD's change,
-     * so it never disappears from where you wrote it (blame could pick an older commit of the branch, hidden).
      */
-    fun assign(threads: List<ReviewThread>, yours: Boolean = false) {
+    fun assign(threads: List<ReviewThread>) {
         if (threads.isEmpty()) return
         ApplicationManager.getApplication().executeOnPooledThread {
             if (chain.isEmpty()) chain = readChain()
             if (chain.isEmpty()) return@executeOnPooledThread
-            val ids = threads.associate {
-                it.id to if (yours && scope == Scope.COMMIT) chain.first().changeId else changeForLines(it.file, it.startLine, it.endLine)
-            }
+            val ids = threads.associate { it.id to changeForLines(it.file, it.startLine, it.endLine) }
             ReviewStore.get(project).updateAll { list -> list.filter { it.id in ids }.forEach { it.changeId = ids[it.id] } }
         }
     }

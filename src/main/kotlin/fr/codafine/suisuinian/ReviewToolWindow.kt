@@ -80,13 +80,6 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
             add(object : DumbAwareAction("Clear Resolved", "Remove resolved threads", AllIcons.Actions.GC) {
                 override fun actionPerformed(e: AnActionEvent) = store.clearResolved()
             })
-            add(scopeToggle(ChangeContext.Scope.BRANCH, "Show Whole Branch",
-                "Also show the threads of the other commits of this branch (upstream..HEAD)", AllIcons.Vcs.Branch))
-            add(scopeToggle(ChangeContext.Scope.ALL, "Show All Commits",
-                "Show every thread, from any commit or branch", AllIcons.Actions.ShowAsTree))
-            add(object : DumbAwareAction("Reload", "Re-read .suisuinian/threads.json", AllIcons.Actions.Refresh) {
-                override fun actionPerformed(e: AnActionEvent) { store.reload(); ChangeContext.get(project).refreshAsync() }
-            })
         }
         val toolbar = am.createActionToolbar("SuiSuiNian", group, true)
         toolbar.targetComponent = this
@@ -101,20 +94,6 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
         render()
         focusedId?.let { id -> ApplicationManager.getApplication().invokeLater { scrollTo(id) } }
     }
-
-    /** On = this scope. Off: Whole Branch (the default) → only the current commit; All Commits → back to the branch. */
-    private fun scopeToggle(scope: ChangeContext.Scope, text: String, desc: String, icon: javax.swing.Icon) =
-        object : com.intellij.openapi.actionSystem.ToggleAction(text, desc, icon) {
-            override fun getActionUpdateThread() = com.intellij.openapi.actionSystem.ActionUpdateThread.BGT
-            override fun isSelected(e: AnActionEvent) = ChangeContext.get(project).scope == scope
-            override fun setSelected(e: AnActionEvent, state: Boolean) {
-                ChangeContext.get(project).scope = when {
-                    state -> scope
-                    scope == ChangeContext.Scope.ALL -> ChangeContext.Scope.BRANCH
-                    else -> ChangeContext.Scope.COMMIT
-                }
-            }
-        }
 
     private fun focus(id: String) {
         project.putUserData(DockFocus.PENDING, null)
@@ -142,11 +121,7 @@ class ReviewPanel(private val project: Project, parent: Disposable) : SimpleTool
             ctx.head?.let { h ->
                 val muted = if (com.intellij.ui.JBColor.isBright()) "#6e6e6e" else "#8c8c8c"
                 append("<div style='color:$muted;margin-bottom:10px'>Commit: <b>${ReplyRenderer.esc(h.subject.take(70))}</b>")
-                when (ctx.scope) {
-                    ChangeContext.Scope.BRANCH -> append(" + the ${ctx.chain.size - 1} commit(s) below it in the branch")
-                    ChangeContext.Scope.ALL -> append(" · showing every commit")
-                    else -> {}
-                }
+                if (ctx.chain.size > 1) append(" + the ${ctx.chain.size - 1} commit(s) below it in the branch")
                 val hidden = store.hiddenCount
                 if (hidden > 0) append("<br>$hidden thread(s) on other commits of this branch or on other branches are hidden (saved, they come back with their commit).")
                 append("</div>")

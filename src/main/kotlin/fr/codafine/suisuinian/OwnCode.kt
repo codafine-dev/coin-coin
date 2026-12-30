@@ -40,8 +40,51 @@ object OwnCode {
     fun diffSince(project: Project, base: String, tree: String): String {
         val last = PropertiesComponent.getInstance(project).getValue(KEY)
         val from = last?.takeIf { git(base, "cat-file", "-e", it) != null } ?: ReviewPrompt.reviewBase(base).second
-        val out = git(base, "diff", from, tree, "--", ".", ":(exclude).suisuinian").orEmpty()
+        val out = git(base, "diff", from, tree, "--", ".", ":(exclude).suisuinian").orEmpty().let(::withoutMarkers)
         return if (out.length > MAX_DIFF) out.take(MAX_DIFF) + "\n[…cut: the rest of the diff was too long]" else out
+    }
+
+    /**
+     * The diff without the `[DONE]`/`[ACK]` blocks: written, reformatted, moved or cleaned up, they are never code
+     * to review. A hunk or file where nothing else changed goes away, so a clean-up alone asks the AI nothing.
+     */
+    fun withoutMarkers(diff: String): String {
+        if (diff.isBlank()) return diff
+        val out = mutableListOf<String>()
+        for (file in split(diff.trimEnd('\n').split('\n')) { it.startsWith("diff --git ") }) {
+            val at = file.indexOfFirst { it.startsWith("@@ ") }
+            if (at < 0) { out += file; continue }   // rename, binary, mode: no lines to look at
+            val hunks = split(file.drop(at)) { it.startsWith("@@ ") }.mapNotNull(::hunkWithoutMarkers)
+            if (hunks.isNotEmpty()) { out += file.take(at); hunks.forEach { out += it } }
+        }
+        return if (out.isEmpty()) "" else out.joinToString("\n") + "\n"
+    }
+
+    /** Cuts [lines] before each line where [starts] is true. */
+    private fun split(lines: List<String>, starts: (String) -> Boolean): List<List<String>> {
+        val parts = mutableListOf<MutableList<String>>()
+        for (l in lines) if (parts.isEmpty() || starts(l)) parts += mutableListOf(l) else parts.last() += l
+        return parts
+    }
+
+    /** Null = only markers changed here. The old and the new text are read apart, as each was in its file. */
+    private fun hunkWithoutMarkers(hunk: List<String>): List<String>? {
+        val drop = BooleanArray(hunk.size)
+        for (other in listOf('-', '+')) {
+            val side = (1 until hunk.size).filter { !hunk[it].startsWith(other) && !hunk[it].startsWith("\\") }
+            val flags = CodeEdits.markerLineFlags(side.map { hunk[it].drop(1) })
+            side.forEachIndexed { k, i -> if (flags[k]) drop[i] = true }
+        }
+        val kept = hunk.filterIndexed { i, _ -> !drop[i] }
+        return kept.takeIf { k -> k.drop(1).any { it.startsWith("+") || it.startsWith("-") } }
+    }
+
+    /** A finding on lines [start]..[end] (1-based) that are only a `[DONE]`/`[ACK]` block: Coin-coin's own lines. */
+    fun isAboutMarkers(ls: List<String>, start: Int, end: Int): Boolean {
+        if (start < 1 || start > ls.size) return false
+        val flags = CodeEdits.markerLineFlags(ls)
+        val range = (start - 1..(end.coerceIn(start, ls.size) - 1)).filter { ls[it].isNotBlank() }
+        return range.isNotEmpty() && range.all { flags[it] }
     }
 
     fun saveSnapshot(project: Project, tree: String) = PropertiesComponent.getInstance(project).setValue(KEY, tree)
@@ -52,8 +95,11 @@ object OwnCode {
         appendLine("```diff"); appendLine(diff.trimEnd()); appendLine("```")
     }
 
-    /** The new 🟣 threads, one per finding, on the lines Claude named. */
-    fun threads(project: Project, findings: List<Finding>): List<ReviewThread> = findings.map { f ->
+    /** The new 🟣 threads, one per finding, on the lines Claude named. None on a `[DONE]`/`[ACK]` block. */
+    fun threads(project: Project, findings: List<Finding>): List<ReviewThread> = findings.filterNot { f ->
+        val doc = runCatching { CodeEdits.document(project, f.file) }.getOrNull()
+        doc != null && isAboutMarkers(doc.text.split('\n'), f.startLine, f.endLine)
+    }.map { f ->
         val code = lines(project, f.file, f.startLine, f.endLine)
         ReviewThread(file = f.file, startLine = f.startLine, endLine = f.endLine, code = code.orEmpty(),
             stale = f.startLine > 0 && code == null, status = Status.EXPLAINED).apply {

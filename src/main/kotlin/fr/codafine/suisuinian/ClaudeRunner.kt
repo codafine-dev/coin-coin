@@ -111,7 +111,8 @@ simpler way. Not style the project allows, not taste.
   for "propose"; NOT applied, Lin approves it), decision = the [ACK] line if Lin keeps the code as it is,
   change_decision = the [DONE] line if Lin approves the patch. Options / needs_choice work as in a reply.
 - Skip the "[DONE] 决定：…" / "[ACK] 决定：…" lines and the code right under a [DONE]: Coin-coin wrote those from
-  patches Lin already approved. Skip lines a thread above already talks about.
+  patches Lin already approved. Never a finding about such a line itself (its place, format, wording, or that it
+  was changed or deleted). Skip lines a thread above already talks about.
 - Write findings in the language of Lin's threads (French when unsure).
 "findings" is empty when the prompt has no such diff.
 
